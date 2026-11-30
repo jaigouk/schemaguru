@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -408,12 +409,19 @@ def _import(
     sha256 of each lineage target's ``compiled_code``."""
     path = Path(manifest_path)
     try:
-        size = path.stat().st_size
-        if size > MAX_MANIFEST_BYTES:
+        st = path.stat()
+        if not stat.S_ISREG(st.st_mode):  # a FIFO or device would block the read
+            raise OSError("not a regular file")
+        data = b""
+        if st.st_size <= MAX_MANIFEST_BYTES:
+            with path.open("rb") as f:
+                data = f.read(MAX_MANIFEST_BYTES + 1)  # cap + 1: growth since the stat is caught
+        if st.st_size > MAX_MANIFEST_BYTES or len(data) > MAX_MANIFEST_BYTES:
+            size = max(st.st_size, len(data))
             msg = f"dbt manifest is {size} bytes, over the {MAX_MANIFEST_BYTES}-byte cap"
             bag.add(Diagnostic("SG209", Severity.ERROR, msg, str(path)))
             return [], False, {}
-        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest = json.loads(data.decode("utf-8"))
     except (OSError, ValueError, RecursionError) as e:
         bag.add(Diagnostic("SG209", Severity.ERROR, f"cannot read dbt manifest: {e}", str(path)))
         return [], False, {}

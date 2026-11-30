@@ -125,11 +125,13 @@ class _Spy:
 def test_ten_megabyte_inputs_are_cut_before_classifying(shop_store: Any, error: str) -> None:
     spy = _Spy()
     sql = "SELECT " + "x, " * (_TEN_MB // 3)
+    # the spy alone is fast either way: without the cut this fails here, before any slow regex
+    assert classify_all(sql, error, "postgres", (spy,)) == []
+    assert spy.seen == [(_MAX_SQL, _MAX_ERROR)]
     t = time.perf_counter()
     assert report_error(shop_store, sql, error) == 0
-    assert classify_all(sql, error, "postgres", (*BUILTIN_CLASSIFIERS, spy)) == []
+    assert classify_all(sql, error, "postgres", BUILTIN_CLASSIFIERS) == []
     assert time.perf_counter() - t < 2
-    assert spy.seen == [(_MAX_SQL, _MAX_ERROR)]
 
 
 def test_a_real_error_ahead_of_ten_megabytes_is_still_classified(shop_store: Any) -> None:

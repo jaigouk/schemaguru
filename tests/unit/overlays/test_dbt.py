@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -176,3 +181,70 @@ def test_deeply_nested_manifest_never_raises(store: SQLiteStore, tmp_path: Path)
     assert [d.code for d in bag] == ["SG209", "SG209"]
     assert [d.code for d in diags] == ["SG209"]
     assert _fact_ids(store) == before
+
+
+# ----- S4.5: a non-regular manifest is refused, never read (security wave 2) -----------------
+
+posix_only = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX only")
+
+
+def _bounded(fn: Callable[[], object], fifo: Path, seconds: float = 2.0) -> object:
+    """Run ``fn`` in a daemon thread; fail (never hang the suite) if it has not returned."""
+    out: list[object] = []
+    th = threading.Thread(target=lambda: out.append(fn()), daemon=True)
+    th.start()
+    th.join(seconds)
+    if th.is_alive():
+        with contextlib.suppress(OSError):  # a writer that closes at once: the reader sees EOF
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        pytest.fail(f"blocked for more than {seconds} s on a non-regular manifest")
+    return out[0]
+
+
+@posix_only
+@pytest.mark.parametrize("via_symlink", [False, True], ids=["fifo", "symlink-to-fifo"])
+def test_fifo_manifest_is_refused_not_read(
+    store: SQLiteStore, tmp_path: Path, via_symlink: bool
+) -> None:
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    path = fifo
+    if via_symlink:
+        path = tmp_path / "manifest.json"
+        path.symlink_to(fifo)
+    before = _fact_ids(store)
+    bag = DiagnosticBag()
+    t = time.perf_counter()
+    assert _bounded(lambda: import_dbt(path, store, diagnostics=bag), fifo) == []
+    assert _bounded(lambda: apply_dbt(path, store, diagnostics=bag), fifo) == []
+    assert time.perf_counter() - t < 2
+    assert [d.code for d in bag] == ["SG209", "SG209"]
+    assert "not a regular file" in next(iter(bag)).message
+    assert _fact_ids(store) == before
+
+
+@posix_only
+def test_symlink_to_regular_manifest_still_loads(store: SQLiteStore, tmp_path: Path) -> None:
+    link = tmp_path / "manifest.json"
+    link.symlink_to(MANIFEST)
+    bag = DiagnosticBag()
+    facts = import_dbt(link, store, diagnostics=bag)
+    assert "SG209" not in [d.code for d in bag]
+    assert [f.kind.name for f in facts if f.kind.name == "JOIN"] == ["JOIN"]
+
+
+def test_manifest_grown_after_stat_is_still_capped(
+    store: SQLiteStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``stat`` reports 0 bytes (the file grew after it): the read itself stops at cap + 1."""
+    real_stat = Path.stat
+    monkeypatch.setattr(dbt_module, "MAX_MANIFEST_BYTES", MANIFEST.stat().st_size - 1)
+
+    def stale(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        st = real_stat(self, follow_symlinks=follow_symlinks)
+        return st if self != MANIFEST else os.stat_result((*st[:6], 0, *st[7:10]))
+
+    monkeypatch.setattr(Path, "stat", stale)
+    bag = DiagnosticBag()
+    assert import_dbt(MANIFEST, store, diagnostics=bag) == []
+    assert [d.code for d in bag] == ["SG209"] and "over the" in next(iter(bag)).message

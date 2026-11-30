@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import contextlib
+import os
+import threading
 import time
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
@@ -329,16 +333,36 @@ def test_columns_alias_reused_across_stored_tables_is_refused(tmp_path: Path) ->
         s.close()
 
 
-def test_alias_cap_is_the_call_constant(
+def test_alias_caps_are_the_call_constants() -> None:
+    assert loader_module._MAX_ALIAS_TEXT == 8 * 1024 * 1024
+    assert loader_module._MAX_ALIAS_NODES == 1 << 18
+
+
+def test_alias_text_cap_refuses_past_it(
     store: SQLiteStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Ten aliases of a 100-character question add ~1 000 units beyond the written file."""
+    """Ten aliases of a 100-character question add 1 000 characters beyond the written file."""
     text = _bomb_use_cases(0, 10).replace("&a ''", "&a '" + "q" * 100 + "'")
-    monkeypatch.setattr(loader_module, "_MAX_ALIAS_EXPANSION", 500)
+    monkeypatch.setattr(loader_module, "_MAX_ALIAS_TEXT", 999)
     facts, *_, bag = load(store, tmp_path, text)
     assert codes(bag) == ["SG216"] and facts == []
-    assert "over the 500 cap" in next(iter(bag)).message
-    monkeypatch.setattr(loader_module, "_MAX_ALIAS_EXPANSION", 5000)
+    assert "1000 characters, over the 999-character cap" in next(iter(bag)).message
+    monkeypatch.setattr(loader_module, "_MAX_ALIAS_TEXT", 1000)
+    facts, *_, bag = load(store, tmp_path, text, "o2.yaml")
+    assert list(bag) == [] and len(facts[0].value["questions"]) == 11
+
+
+def test_alias_node_cap_refuses_past_it(
+    store: SQLiteStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ten aliases of an empty question add ten nodes and no text."""
+    text = _bomb_use_cases(0, 10).replace("&a ''", "&a x")
+    monkeypatch.setattr(loader_module, "_MAX_ALIAS_TEXT", 10)
+    monkeypatch.setattr(loader_module, "_MAX_ALIAS_NODES", 9)
+    facts, *_, bag = load(store, tmp_path, text)
+    assert codes(bag) == ["SG216"] and facts == []
+    assert "10 nodes, over the 9-node cap" in next(iter(bag)).message
+    monkeypatch.setattr(loader_module, "_MAX_ALIAS_NODES", 10)
     facts, *_, bag = load(store, tmp_path, text, "o2.yaml")
     assert list(bag) == [] and len(facts[0].value["questions"]) == 11
 
@@ -384,3 +408,203 @@ def test_recursive_alias_and_deep_nesting_never_raise(
     facts, *_, bag = load(store, tmp_path, text)
     assert facts == []
     assert codes(bag) and set(codes(bag)) <= {"SG208", "SG216"}
+
+
+# ----- S4.1 review round: column lookups memoised, two alias caps (security wave 2) ----------
+
+
+def _wide_store(tmp_path: Path, n_tables: int, cols: list[str]) -> SQLiteStore:
+    s = SQLiteStore(tmp_path / "wide.db")
+    for i in range(n_tables):
+        ref = ObjectRef(None, "shop", f"t{i}")
+        s.upsert_tables([Table(ref, "table")])
+        s.upsert_columns(
+            ref,
+            [
+                Column(ObjectRef(None, "shop", f"t{i}", c), k, "STRING", "STRING", True, None, None)
+                for k, c in enumerate(cols, 1)
+            ],
+        )
+    return s
+
+
+def test_shared_column_block_under_the_caps_walks_fast(tmp_path: Path) -> None:
+    """2 600 unknown columns aliased over 50 stored 300-column tables: 130 000 lookups that each
+    re-read the store took 144 s; memoised per table they are one read per table."""
+    s = _wide_store(tmp_path, 50, [f"c{k}" for k in range(300)])
+    try:
+        block = ", ".join(f"zz{k:04d}: {{}}" for k in range(2600))
+        body = f"version: 1\ntables:\n  shop.t0: {{columns: &b {{{block}}}}}\n"
+        body += "".join(f"  shop.t{i}: {{columns: *b}}\n" for i in range(1, 50))
+        t = time.perf_counter()
+        facts, *_, bag = load(s, tmp_path, body)
+        elapsed = time.perf_counter() - t
+        assert facts == [] and set(codes(bag)) == {"SG203"} and len(codes(bag)) == 130_000
+        assert elapsed < 2, f"{elapsed:.1f} s"
+    finally:
+        s.close()
+
+
+def test_store_columns_read_once_per_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = _wide_store(tmp_path, 3, ["status", "Amount"])
+    calls: list[str] = []
+    real = s.columns
+
+    def spy(t: ObjectRef) -> list[Column]:
+        calls.append(t.canonical())
+        return list(real(t))
+
+    monkeypatch.setattr(s, "columns", spy)
+    try:
+        body = "version: 1\ntables:\n"
+        body += "".join(
+            f"  shop.t{i}: {{columns: {{status: {{description: a}}, amount: {{description: b}}, "
+            "nope: {description: c}}}\n"
+            for i in range(3)
+        )
+        facts, *_, bag = load(s, tmp_path, body)
+        assert sorted(calls) == ["shop.t0", "shop.t1", "shop.t2"]
+        assert sorted(f.subject.canonical() for f in facts) == [
+            f"shop.t{i}.{c}" for i in range(3) for c in ("Amount", "status")
+        ]  # a case-insensitive match still resolves to the stored name
+        assert codes(bag) == ["SG203"] * 3
+    finally:
+        s.close()
+
+
+def test_large_file_without_aliases_is_bounded(tmp_path: Path) -> None:
+    """25 000 column entries (0.43 MiB) on one stored table, no aliases: < 2 s (0.75 s measured;
+    it took ~24 s when every entry re-read the store). The walk is linear: a full 8 MiB file
+    (440 000 entries) loads in ~14 s, ~90 % of it PyYAML's pure-Python compose."""
+    s = _wide_store(tmp_path, 1, [f"c{k}" for k in range(300)])
+    try:
+        body = "version: 1\ntables:\n  shop.t0:\n    columns:\n"
+        body += "".join(f"      z{k:06d}: {{}}\n" for k in range(25_000))
+        t = time.perf_counter()
+        facts, *_, bag = load(s, tmp_path, body)
+        elapsed = time.perf_counter() - t
+        assert facts == [] and len(codes(bag)) == 25_000
+        assert elapsed < 2, f"{elapsed:.1f} s"
+    finally:
+        s.close()
+
+
+def _shared_columns(n_tables: int, n_cols: int, desc: int, note: bool) -> str:
+    cols = "".join(
+        f"      col_{k}:\n        description: '{'d' * desc}'\n"
+        + (f"        type_note: '{'n' * 40}'\n" if note else "")
+        for k in range(n_cols)
+    )
+    body = f"version: 1\ntables:\n  shop.t0:\n    columns: &cols\n{cols}"
+    return body + "".join(f"  shop.t{i}: {{columns: *cols}}\n" for i in range(1, n_tables))
+
+
+@pytest.mark.parametrize(
+    ("n_tables", "n_cols", "desc", "note"),
+    [(50, 15, 80, False), (500, 20, 100, True)],
+    ids=["50x15x80", "500x20x100+type_note"],
+)
+def test_realistic_shared_column_block_loads(
+    tmp_path: Path, n_tables: int, n_cols: int, desc: int, note: bool
+) -> None:
+    s = _wide_store(tmp_path, n_tables, [f"col_{k}" for k in range(n_cols)])
+    try:
+        t = time.perf_counter()
+        facts, *_, bag = load(s, tmp_path, _shared_columns(n_tables, n_cols, desc, note))
+        assert time.perf_counter() - t < 2
+        assert list(bag) == []
+        assert len(facts) == n_tables * n_cols * (2 if note else 1)
+    finally:
+        s.close()
+
+
+# ----- S4.5: a non-regular overlay file is refused, never read (security wave 2) ------------
+
+posix_only = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX only")
+
+
+def _bounded(fn: Callable[[], object], fifo: Path, seconds: float = 2.0) -> object:
+    """Run ``fn`` in a daemon thread; fail (never hang the suite) if it has not returned."""
+    out: list[object] = []
+    th = threading.Thread(target=lambda: out.append(fn()), daemon=True)
+    t = time.perf_counter()
+    th.start()
+    th.join(seconds)
+    if th.is_alive():
+        with contextlib.suppress(OSError):  # a writer that closes at once: the reader sees EOF
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        pytest.fail(f"blocked for more than {seconds} s on a non-regular file")
+    assert time.perf_counter() - t < seconds
+    return out[0]
+
+
+@posix_only
+def test_fifo_overlay_is_refused_not_read(store: SQLiteStore, tmp_path: Path) -> None:
+    p = tmp_path / "o.yaml"
+    os.mkfifo(p)
+    facts, *_, bag = _bounded(lambda: load_overlays([p], store, today=TODAY), p)  # type: ignore[misc]
+    assert codes(bag) == ["SG208"] and "not a regular file" in next(iter(bag)).message
+    assert facts == [] and bag.failed_files == {str(p)}
+
+
+@posix_only
+def test_symlink_to_fifo_in_overlay_dir_is_refused(store: SQLiteStore, tmp_path: Path) -> None:
+    d = tmp_path / "overlays"
+    d.mkdir()
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    (d / "a.yaml").symlink_to(fifo)
+    (d / "b.yaml").write_text("version: 1\ntables:\n  shop.orders:\n    description: fine\n")
+    facts, *_, bag = _bounded(lambda: load_overlays([d], store, today=TODAY), fifo)  # type: ignore[misc]
+    assert codes(bag) == ["SG208"] and bag.failed_files == {str(d / "a.yaml")}
+    assert [f.value["text"] for f in facts] == ["fine"]
+
+
+@posix_only
+def test_symlink_to_regular_overlay_still_loads(store: SQLiteStore, tmp_path: Path) -> None:
+    d = tmp_path / "overlays"
+    d.mkdir()
+    real = tmp_path / "real.yaml"
+    real.write_text("version: 1\ntables:\n  shop.orders:\n    description: fine\n")
+    (d / "a.yaml").symlink_to(real)
+    facts, *_, bag = load_overlays([d], store, today=TODAY)
+    assert list(bag) == [] and [f.value["text"] for f in facts] == ["fine"]
+
+
+_FINE = "version: 1\ntables:\n  shop.orders:\n    description: fine\n"
+
+
+def test_overlay_over_the_byte_cap_is_refused(
+    store: SQLiteStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(loader_module, "_MAX_BYTES", len(_FINE) - 1)
+    facts, *_, bag = load(store, tmp_path, _FINE)
+    assert codes(bag) == ["SG208"] and facts == []
+    monkeypatch.setattr(loader_module, "_MAX_BYTES", len(_FINE))
+    facts, *_, bag = load(store, tmp_path, _FINE, "o2.yaml")
+    assert list(bag) == [] and len(facts) == 1
+
+
+def test_overlay_grown_after_stat_is_still_capped(
+    store: SQLiteStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``stat`` reports 0 bytes (the file grew after it): the read itself stops at cap + 1."""
+    p = tmp_path / "o.yaml"
+    p.write_text(_FINE, encoding="utf-8")
+    real_stat = Path.stat
+
+    def stale(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        st = real_stat(self, follow_symlinks=follow_symlinks)
+        return st if self != p else os.stat_result((*st[:6], 0, *st[7:10]))
+
+    monkeypatch.setattr(Path, "stat", stale)
+    monkeypatch.setattr(loader_module, "_MAX_BYTES", len(_FINE) - 1)
+    facts, *_, bag = load_overlays([p], store, today=TODAY)
+    assert codes(bag) == ["SG208"] and facts == []
+
+
+def test_recursive_alias_is_named_as_such(store: SQLiteStore, tmp_path: Path) -> None:
+    text = "version: 1\ntables:\n  shop.orders:\n    use_cases: &u [" + "a" * 100 + ", *u]\n"
+    facts, *_, bag = load(store, tmp_path, text)
+    assert codes(bag) == ["SG216"] and facts == []
+    assert "a recursive alias" in next(iter(bag)).message

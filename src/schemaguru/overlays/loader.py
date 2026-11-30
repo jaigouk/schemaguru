@@ -7,6 +7,7 @@ offending entry is skipped. An empty YAML key (``key:``) is the same as an absen
 from __future__ import annotations
 
 import difflib
+import stat
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timezone
 from fnmatch import fnmatchcase
@@ -32,41 +33,57 @@ from schemaguru.overlays.schema import WaypointSpec
 from schemaguru.store.protocol import Store
 
 _MAX_BYTES = 8 * 1024 * 1024
-# [call] weight (nodes + scalar characters) that YAML aliases may add beyond what the file spells
-# out: ordinary anchor reuse is far below it; an alias bomb is far above it.
-_MAX_ALIAS_EXPANSION = 1 << 20
+# [call] what YAML aliases may add beyond what the file spells out, as scalar text (characters)
+# and as nodes: a column block shared over 500 tables is far below both; a 100 MB text bomb is
+# over the first, billion laughs over both.
+_MAX_ALIAS_TEXT = 8 * 1024 * 1024
+_MAX_ALIAS_NODES = 1 << 18
 _CYCLE = 1 << 62  # a recursive alias expands without bound
 
 
-def _alias_excess(root: yaml.Node) -> int:
-    """How much more the walk would read than the file writes: every node weighs 1 plus its
-    scalar text, counted once per distinct node (written) and once per use (expanded).
-    Memoised, so a billion-laughs graph costs its composed size."""
-    memo: dict[int, int] = {}
-    written = 0
+def _alias_excess(root: yaml.Node) -> tuple[int, int]:
+    """``(text, nodes)`` the walk would read beyond what the file writes: each distinct node is
+    counted once as written and once per use as expanded. Memoised, so a billion-laughs graph
+    costs its composed size."""
+    memo: dict[int, tuple[int, int]] = {}
+    written_text = written_nodes = 0
 
-    def weight(node: yaml.Node) -> int:
-        nonlocal written
+    def weight(node: yaml.Node) -> tuple[int, int]:
+        nonlocal written_text, written_nodes
         key = id(node)
         if key in memo:
             return memo[key]
-        memo[key] = _CYCLE  # met again while in progress: a cycle
-        if isinstance(node, yaml.ScalarNode):
-            own = 1 + len(node.value)
-            total = own
-        else:
-            own = 1
+        memo[key] = (_CYCLE, _CYCLE)  # met again while in progress: a cycle
+        text, nodes = (len(node.value), 1) if isinstance(node, yaml.ScalarNode) else (0, 1)
+        written_text += text
+        written_nodes += 1
+        if not isinstance(node, yaml.ScalarNode):
             kids: list[yaml.Node] = (
                 [n for pair in node.value for n in pair]
                 if isinstance(node, yaml.MappingNode)
                 else list(node.value)
             )
-            total = own + sum(weight(k) for k in kids)
-        written += own
-        memo[key] = total
-        return total
+            for k in kids:
+                kt, kn = weight(k)
+                text, nodes = text + kt, nodes + kn
+        memo[key] = (text, nodes)
+        return text, nodes
 
-    return weight(root) - written
+    text, nodes = weight(root)
+    return text - written_text, nodes - written_nodes
+
+
+def _alias_refusal(root: yaml.Node) -> str | None:
+    """Why the file's aliases expand past a cap (SG216), or None."""
+    text, nodes = _alias_excess(root)
+    by = "YAML aliases expand the file by"
+    if text >= _CYCLE or nodes >= _CYCLE:
+        return f"{by} an unbounded amount (a recursive alias)"
+    if text > _MAX_ALIAS_TEXT:
+        return f"{by} {text} characters, over the {_MAX_ALIAS_TEXT}-character cap"
+    if nodes > _MAX_ALIAS_NODES:
+        return f"{by} {nodes} nodes, over the {_MAX_ALIAS_NODES}-node cap"
+    return None
 
 
 def _is_null(node: yaml.Node) -> bool:
@@ -90,6 +107,7 @@ class _FileLoader:
         self._ctor = yaml.SafeLoader("")
         self._subjects: set[str] | None = None
         self._lineage: list[tuple[Fact, yaml.Node]] = []
+        self._columns: dict[ObjectRef, dict[str, list[str]]] = {}
 
     # ----- diagnostics ----------------------------------------------------------------------
 
@@ -234,14 +252,20 @@ class _FileLoader:
         return ref
 
     def column(self, table: ObjectRef, name: str, node: yaml.Node) -> ObjectRef | None:
-        names = [c.ref.column for c in self.store.columns(table) if c.ref.column is not None]
+        cols = self._columns.get(table)
+        if cols is None:  # one store read per table per file, not one per column entry
+            by_lower: dict[str, list[str]] = {}
+            for c in self.store.columns(table):
+                if c.ref.column is not None:
+                    by_lower.setdefault(c.ref.column.lower(), []).append(c.ref.column)
+            cols = self._columns[table] = by_lower
 
         def make(n: str) -> ObjectRef:
             return ObjectRef(table.catalog, table.schema, table.table, n)
 
-        if name in names:
+        ci = cols.get(name.lower(), [])
+        if name in ci:
             return make(name)
-        ci = [n for n in names if n.lower() == name.lower()]
         if len(ci) == 1:
             return make(ci[0])
         self._fail(f"{table.canonical()}.{name}", [make(n) for n in ci], node, "column")
@@ -876,11 +900,17 @@ def load_overlays(
     for path in _expand(paths):
         fl = _FileLoader(str(path), store, bag, now)
         try:
-            if path.stat().st_size > _MAX_BYTES:
+            if not stat.S_ISREG(path.stat().st_mode):  # a FIFO or device would block the read
+                raise OSError("not a regular file")
+            with path.open("rb") as f:
+                data = f.read(
+                    _MAX_BYTES + 1
+                )  # cap + 1: a file grown since the stat is still caught
+            if len(data) > _MAX_BYTES:
                 bag.add(Diagnostic("SG208", Severity.ERROR, "overlay file too large", str(path)))
                 bag.failed_files.add(str(path))
                 continue
-            text = path.read_text(encoding="utf-8")
+            text = data.decode("utf-8")
         except (OSError, UnicodeDecodeError) as e:
             bag.add(Diagnostic("SG208", Severity.ERROR, f"cannot read overlay: {e}", str(path)))
             bag.failed_files.add(str(path))
@@ -900,15 +930,13 @@ def load_overlays(
         if root is None:
             continue
         try:
-            excess = _alias_excess(root)
-            if excess > _MAX_ALIAS_EXPANSION:
-                by = "an unbounded amount (a recursive alias)" if excess >= _CYCLE else str(excess)
+            refusal = _alias_refusal(root)
+            if refusal is not None:
                 bag.add(
                     Diagnostic(
                         "SG216",
                         Severity.ERROR,
-                        f"YAML aliases expand the file by {by}, "
-                        f"over the {_MAX_ALIAS_EXPANSION} cap",
+                        refusal,
                         str(path),
                         "write the repeated content out, or reuse an anchor fewer times",
                     )
