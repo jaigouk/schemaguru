@@ -222,3 +222,16 @@ walking; per-entry store reads and glob scans are memoised per file or importer;
 through `overlays.loader._read_regular` (type checked on the open descriptor, at most cap + 1
 bytes); parse calls catch `RecursionError`. URI or ref parsers check `has_controls` after decoding
 and before stripping. `_util.text._CONTROL` includes the bidi overrides and isolates.
+
+## 2026-11-30 - Values, free text and drafts are confined; masking is a fixed point
+Why: wave 2 showed a warehouse value with a line break forged a `⚠` line (values were quoted but
+not escaped), drafted glossary text kept line breaks, a drafted join lost its `(draft)` tag next
+to a numberless measurement, and the card mask let a card next to another number through.
+How to apply: every rendered value goes through `quote()` (which applies `escape_controls`);
+every free text goes through `untrusted_text(text, human=...)` / `free`, which one-lines it and
+turns `⚠` into `(!)` unless the provenance is HUMAN. A join's draft tag comes from
+`graph.edges.join_drafted(eff.all)`, never from the primary alone; a JOIN measurement without a
+finite match rate or coverage is never the current one (`join_numberless`). The card rule masks
+whole digit runs (never trim back to a window); `sweep_detail` repeats to a fixed point (≤ 3
+passes). Combine value modes only through `pii.policy.strictest` (fails closed). Never edit a
+shipped drafting prompt: add `table_vN.md` and move `PROMPT_NAME`.

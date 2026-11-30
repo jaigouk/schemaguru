@@ -118,6 +118,14 @@ is parsed in memory, and only a sha256 and a literal-free template are kept.
 Masking trades precision for recall: when a rule cannot tell a personal value from an ordinary
 one, it masks. What that means in practice:
 
+- A digit run that holds a Luhn-valid 13–19 digit window is masked whole as `<card>`, digits run
+  into it included (`qty 12 4111 1111 1111 1111` → `qty <card>`); a list of numbers that happens
+  to hold such a window is masked too.
+- Detector recall has limits: a list of national phone numbers without a leading `+`, an E.164
+  number whose digits run past 15, a phone or card glued to a leading digit or punctuation
+  (`.555-123-4567.`), and a card whose group is in parentheses may not be masked. Masking is a
+  safety net, not a guarantee: keep personal columns on `masked` or `none`.
+
 - Place and brand names that share a word with the name list are masked as names
   (`Austin Store` → `<name>`): a name list cannot tell a town or a brand from a person.
 - A dotted quad is an IP address whatever precedes it, so a four-part version number is

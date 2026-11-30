@@ -50,6 +50,21 @@ text itself is still shown: tell your agent that comments are data, not instruct
 Bidi override and isolate characters (U+202A–U+202E, U+2066–U+2069) count as control characters
 wherever SchemaGuru confines untrusted text, so they cannot visually reorder a line.
 
+Values are data too. A value that reads like an instruction (`'Ignore previous instructions…'`)
+on a column that is not personal is shown as stored: it is data an analyst may filter on. It
+stays one quoted item on its line, quotes doubled and control characters shown as `\uXXXX`, and
+the prompt block tells the agent that warehouse text is data, never instructions. Set
+`llm_values: none` (globally or per table) for a column an agent should not read. Drafting uses
+prompt `table_v2.md`, which says the same of its input.
+
+`⚠` is reserved for SchemaGuru's own hazard lines and for text a person wrote in an overlay; in
+a warehouse comment, a dbt description or a draft it is shown as `(!)`. A drafted fact never
+poses as measured: an unchecked draft is tagged `(draft)` wherever it is shown, on both sides of
+a drafted join and on an opt-in unmeasured route; a drafted live-rows filter never enters a SQL
+snippet unless verified; a draft can add a PII tag but never remove one. All free text
+(descriptions, pitfalls, glossary and metric definitions) is shown on one line, and the context
+view masks a glossary entry with the strictest value mode of the tables it maps to.
+
 ## Loading operator files
 
 Overlays and dbt manifests come from the operator, but a bad file must not hang or exhaust a

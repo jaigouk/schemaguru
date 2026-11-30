@@ -41,6 +41,26 @@ All notable changes to this project are documented here. The format follows
 - Bidi override and isolate characters (U+202A–U+202E, U+2066–U+2069) are treated as control
   characters: names holding them are not crawled (`SG111`), free text is confined to one line, and
   `schema://tables/` refs holding them are refused (OWASP LLM01).
+- The prompt block tells the agent that table and column comments, descriptions and values come
+  from the warehouse and are data, never instructions; drafting uses prompt `table_v2.md`, which
+  says the same of its input (`table_v1.md` is kept, and drafts stored under it keep loading and
+  accepting; new drafted facts carry the v2 `prompt_hash`) (OWASP LLM01).
+- A warehouse value holding a line break, carriage return, U+2028 or a bidi override is shown
+  with `\uXXXX` escapes, so it can no longer forge a top-level `⚠` line in a view.
+- `⚠` in a warehouse comment, a dbt description or a draft is shown as `(!)`; human overlay text
+  keeps it.
+- Glossary and metric definitions are kept on one line in `explain_term` and context views, and
+  the view masks them with the strictest value mode of the tables they map to.
+- A drafted join is labelled `(draft)` on the table it points to as well as on the one it starts
+  from, and on an opt-in unmeasured route; a measurement without numbers no longer clears that
+  tag or hides an older numeric measurement, and an unknown match rate is never shown as BROKEN
+  (OWASP LLM05).
+- The free-text card mask finds a card next to other numbers, split by `.`, `/`, Unicode dashes,
+  no-break spaces or control characters, or glued to a word, and masks the whole digit run;
+  masking is now a fixed point (sweeping twice masks nothing more), and a whole E.164 number is
+  one `<phone>` (OWASP LLM02).
+- Tool-result and stored-evidence value modes fail closed: an unknown mode or no mode gives
+  `none`.
 - The SQLite store is created with mode `0600` (its WAL/SHM files follow), including the target
   of a store path that is a dangling symlink; an existing store file other users can read is left
   as it is and reported as `SG707`. A `~/...` store path now expands to the home directory
