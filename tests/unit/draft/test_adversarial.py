@@ -727,3 +727,38 @@ def test_s2_4_value_with_a_line_break_forges_no_line(tmp_path: Path, brk: str) -
 def test_s2_4_control_ordinary_values_unchanged(tmp_path: Path) -> None:
     for text in _status_texts(tmp_path, "on hold"):
         assert "'on hold'" in text and "\\u" not in text, text
+
+
+# ----- S3.9: a value split by control characters is still masked --------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "leaks", "token"),
+    [
+        ("4111\t1111\t1111\t1111", ("4111", "1111"), "<card>"),
+        ("4111\n1111\n1111\n1111", ("4111", "1111"), "<card>"),
+        ("DE89\t3704\t0044\t0532\t0130\t00", ("DE89", "3704", "0532"), "<iban>"),
+        # NUL inside an email joins its halves: one_line would make it a space and miss it, so
+        # the control-free form is checked too (a control inside a token is not a separator)
+        ("jane.doe@exam\x00ple.com", ("jane", "doe@", "exam", "ple.com"), "<email>"),
+    ],
+    ids=["card-tab", "card-lf", "iban-tab", "email-nul"],
+)
+def test_s3_9_value_split_by_controls_masked(
+    tmp_path: Path, value: str, leaks: tuple[str, ...], token: str
+) -> None:
+    for text in _status_texts(tmp_path, value):
+        assert token in text, text  # shown masked, not dropped: the test is not vacuous
+        for leak in leaks:
+            assert leak not in text, (leak, text)
+
+
+def test_s3_9_control_value_with_a_tab_rendered_as_today(tmp_path: Path) -> None:
+    for text in _status_texts(tmp_path, "a\tb"):
+        assert "'a\\u0009b'" in text, text
+
+
+def test_s3_9_control_split_digits_without_luhn_shown(tmp_path: Path) -> None:
+    """Joining controls must not invent a hit: a non-Luhn split number stays as it is."""
+    for text in _status_texts(tmp_path, "4111\t1111\t1111\t1112"):
+        assert "'4111\\u00091111\\u00091111\\u00091112'" in text, text

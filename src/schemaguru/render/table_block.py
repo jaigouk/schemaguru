@@ -22,7 +22,7 @@ from datetime import datetime
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any, TypeGuard
 
-from schemaguru._util.text import escape_controls, one_line
+from schemaguru._util.text import escape_controls, has_controls, one_line
 from schemaguru.graph.edges import join_drafted, join_numberless
 from schemaguru.graph.search import Path
 from schemaguru.knowledge.columns import LITE_MAX_COLUMNS, lite_columns
@@ -1205,6 +1205,16 @@ class _Analyser:
         if isinstance(value, str) and TOKEN.match(value):
             return value  # masked at storage already
         masked, category = mask_value(value)
+        if isinstance(value, str) and has_controls(value):
+            # a control can split a shape (S3.9): as a separator (``4111\t1111...``, the
+            # ``one_line`` form) or inside a token (``jane.doe@exam\x00ple.com``, the form with
+            # controls removed). The first form with a hit is shown masked; otherwise as today.
+            joined = "".join(ch for ch in value if not has_controls(ch))
+            for form in (one_line(value), joined):
+                form_masked, form_category = mask_value(form)
+                if form_category is not None:
+                    masked, category = form_masked, form_category
+                    break
         whole = bool(TOKEN.match(masked))
         if column in self.pii_cols:
             # a personal column shows a whole shape token or nothing: a partial hit
