@@ -85,6 +85,15 @@ caps the length, and refuses never-query tables. It also refuses, fail-safe:
   path-like quoted identifiers (`/`, or a file suffix such as `.csv`, `.parquet`, `.avro`,
   `.orc`, `.gz`, `.bz2`) in any FROM/JOIN position, on any part of a qualified name
   (`s."x.csv"`);
+* functions that change server or session state from a `SELECT` (`nextval`, `setval`,
+  `set_config`, `pg_advisory_*`, `pg_terminate_backend`, replication-slot and
+  `pg_replication_origin_*` functions, `pg_promote`, MySQL `get_lock`, ...), file, URI and network
+  readers across dialects (MySQL `LOAD_FILE`, Postgres `pg_ls_*`, `pg_stat_file`, `lo_*`,
+  `pg_file_*`, T-SQL `fn_get_audit_file`, `fn_trace_gettable`, Snowflake `infer_schema`,
+  `directory`, `get_presigned_url`, `system$*`), and Oracle packages that run SQL by text or reach
+  the network (`dbms_xmlgen`, `dbms_sql`, `dbms_pipe`, `utl_*`, `*uritype`) — whatever qualifies,
+  quotes or brackets the name, and including Oracle remote calls (`pkg.fn@link(`);
+* a Snowflake stage (`@stage/file.csv`) as a FROM/JOIN item;
 * a few legitimate forms it cannot tell apart from the above: `substring(x FROM 'regex')`,
   `ARRAY['a', 'b']`, `x['key']`.
 
@@ -135,6 +144,17 @@ to those tables.
 - On an unhandled error, the HTTP server logs the full traceback (`SG810`), which can include
   warehouse values, to the operator's log. Operator logs are trusted; protect them like the store.
 - `SG707` checks read bits only: a store file other users can write but not read is not reported.
+- The guard compares names after folding accents, fullwidth forms, dotless `ı` and invisible
+  format characters, but not look-alike letters from other scripts: `LOAD_FіLE(` with a Cyrillic
+  `і` passes. A read-only database role is the real boundary.
+- The guard refuses `FROM @t` whatever the dialect: a T-SQL table variable cannot be told apart from
+  a Snowflake stage by text. `@name` as a bind parameter elsewhere (`WHERE id = @id`,
+  `IS DISTINCT FROM @p`, `EXTRACT(YEAR FROM @d)`) passes.
+- The sequence pseudo-column `seq.NEXTVAL` (no parentheses) and `txid_current()` pass although they
+  advance a sequence or assign a transaction id: run agent SQL under a role without `USAGE` on
+  sequences.
+- The guard does not bound cost: `pg_sleep`, cross joins of large ranges and ClickHouse
+  `numbers(1e12)` pass. Set a statement timeout on the role.
 - There is no dependency lock file yet: `pip-audit` audits what the version ranges in
   `pyproject.toml` resolve to on the day of the run, and Dependabot does not track Python
   dependencies.

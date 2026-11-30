@@ -15,6 +15,18 @@ All notable changes to this project are documented here. The format follows
 - `sg.guard.check_sql` refuses DuckDB `json_execute_serialized_sql` (runs a SELECT given as text,
   which reached a `never_query` table through `concat()`), `sniff_csv`, `parquet_schema`,
   `parquet_bloom_probe` and the spatial `st_read*` family (read files by path).
+- `sg.guard.check_sql` refuses cross-dialect functions that read files, reach the network or
+  change state from a `SELECT` (MySQL `LOAD_FILE`, `get_lock`; Postgres `pg_ls_*`, `pg_stat_file`,
+  `lo_*`, `pg_file_*`, `nextval`/`setval`/`set_config`, `pg_advisory_*`, replication-slot and
+  WAL functions, `pg_notify`, `pg_promote`; Oracle `dbms_xmlgen`, `dbms_sql`, `dbms_pipe`,
+  `dbms_ldap`, `utl_*`, `bfilename`, `*uritype`; T-SQL `fn_get_audit_file`,
+  `fn_xe_file_target_read_file`, `fn_trace_gettable`, `dm_os_*file*`; Snowflake stages
+  `FROM @stage`, `infer_schema`, `directory`, `get_presigned_url`, `system$*`) (OWASP LLM10,
+  LLM02, LLM03).
+- The guard now judges every name part of a call: qualifiers (`dbms_xmlgen.getxml(`), T-SQL
+  bracket-quoted calls (`[sys].[fn_get_audit_file](`, which bypassed every denied family), Oracle
+  remote calls (`pkg.fn@link(`, quoted or chained links), and names spelled with accented,
+  fullwidth, dotless or invisible characters (`LOAD_FİLE`).
 - The SQLite store is created with mode `0600` (its WAL/SHM files follow), including the target
   of a store path that is a dangling symlink; an existing store file other users can read is left
   as it is and reported as `SG707`. A `~/...` store path now expands to the home directory

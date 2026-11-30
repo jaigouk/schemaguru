@@ -200,3 +200,15 @@ How to apply: every SQLite store file goes through `SQLiteStore._create_private`
 `0600`; a dangling symlink's target too) before `sqlite3.connect`. Never chmod an existing user
 file and never call `os.umask`: report `SG707`. SG804 text goes through
 `error_text(..., allow_raw=False)`; raw value mode never applies to unexpected exception text.
+
+## 2026-11-30 - The guard judges every name part, folded
+Why: wave 2 showed the guard looked only at the token before `(`: qualifiers (`dbms_xmlgen.`),
+T-SQL bracket calls (`[sys].[fn](`), Oracle remote calls (`fn@link(`) and accented or invisible
+spellings (`LOAD_FİLE`) all bypassed every denied family.
+How to apply: a deny covers a call's last name part and every qualifier, bare, quoted, bracketed
+or backticked; `name@link(` (quoted or chained) is a call. Names are compared through `_fold`
+(NFKD, combining marks and Cf characters dropped, dotless ı → i, casefold) on both sides; `_fold`
+and `_is_name_char` must agree. New vendor functions join a family (`_TEXT_SQL_FUNCTIONS`,
+prefix/suffix sets, `_STATE_*`, `_DENIED_QUALIFIERS`) red first. A FROM/JOIN item starting with
+`@` is a stage; the only `@`-parameter exemptions are `IS [NOT] DISTINCT FROM` and FROM directly
+inside `EXTRACT(`/`TRIM(`/`SUBSTRING(`/`OVERLAY(`.

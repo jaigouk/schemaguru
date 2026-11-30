@@ -31,18 +31,18 @@ one-line reason, plus `· docs: <page>` when user-visible (the page has `## Know
 
 | ID | OWASP | Item | State | Evidence |
 |---|---|---|---|---|
-| S1.1 | LLM10 | MySQL `LOAD_FILE('/etc/passwd')` passes the guard | open | Task 1 |
-| S1.2 | LLM10 | Postgres `pg_ls_dir`, `pg_stat_file`, `pg_logdir_ls`, `lo_get` pass (file / large-object reads) | open | Task 1 |
-| S1.3 | LLM10 | Oracle `dbms_xmlgen.*` runs SQL from text: `getxml` and `getxmltype` both pass whenever the literal does not itself name a `never_query` table (e.g. built with `chr()`/`replace()`, or any table when no `never_query` is set) | open | Task 1 |
-| S1.4 | LLM02 | Network egress passes: Oracle `UTL_HTTP.request`, `UTL_INADDR.get_host_address` (DNS exfiltration), `httpuritype(…).getclob()` | open | Task 1 |
-| S1.5 | LLM10 | T-SQL file readers pass: `sys.fn_xe_file_target_read_file`, `fn_get_audit_file`, `sys.dm_os_file_exists` | open | Task 1 |
-| S1.6 | LLM10 | Snowflake stage reads pass: `FROM @stage/file.csv`, `INFER_SCHEMA(LOCATION=>'@stage')`, `system$*` | open | Task 1 |
-| S1.7 | LLM03 | State-changing functions pass a "read-only" `SELECT`: `nextval`, `setval`, `set_config`, `pg_terminate_backend`, `pg_cancel_backend`, `pg_advisory_lock*` | open | Task 1 |
-| S1.8 | LLM06 | Resource-heavy reads pass (`pg_sleep(1e9)`, ClickHouse `numbers(1e12)`, cross joins) | open (expected: ruled out · docs: docs/guide/security.md) | Task 1 |
-| S1.9 | LLM10 | T-SQL bracket-quoted calls (`[sys].[fn_get_audit_file](…)`) bypass every function family: the guard judges only the token directly before `(` | open | Task 1 |
-| S1.10 | LLM10 | Inventory extension, same families: Snowflake `directory`, `get_presigned_url`, `build_*_file_url`, `get_stage_location`, `get_absolute_path`, `get_relative_path`; Oracle `bfilename`, qualifiers `dbms_sql`, `dbms_ldap`; T-SQL `fn_trace_gettable`; Postgres `pg_switch_wal`, `pg_create_restore_point`, `pg_stat_reset*`, `pg_notify`, replication-slot functions | open | Task 1 |
-| S1.11 | LLM10 | Oracle remote-call syntax `pkg.fn@dblink(` is not seen as a call, so `dbms_xmlgen.getxml@lnk(…)` and `utl_http.request@lnk(…)` pass | open | Task 1 |
-| S1.12 | LLM10 | Non-ASCII letters split a name in the tokenizer (`LOAD_FİLE`, `LOAD_FÍLE`), so a denied name spelled with a confusable letter is not matched | open | Task 1 |
+| S1.1 | LLM10 | MySQL `LOAD_FILE('/etc/passwd')` passes the guard | fixed | test tests/unit/test_guard.py::test_s1_file_readers_refused |
+| S1.2 | LLM10 | Postgres `pg_ls_dir`, `pg_stat_file`, `pg_logdir_ls`, `lo_get` pass (file / large-object reads) | fixed | test tests/unit/test_guard.py::test_s1_file_readers_refused |
+| S1.3 | LLM10 | Oracle `dbms_xmlgen.*` runs SQL from text: `getxml` and `getxmltype` both pass whenever the literal does not itself name a `never_query` table (e.g. built with `chr()`/`replace()`, or any table when no `never_query` is set) | fixed | test tests/unit/test_guard.py::test_s1_3_getxml_refused_without_never_query |
+| S1.4 | LLM02 | Network egress passes: Oracle `UTL_HTTP.request`, `UTL_INADDR.get_host_address` (DNS exfiltration), `httpuritype(…).getclob()` | fixed | test tests/unit/test_guard.py::test_s1_oracle_packages_refused |
+| S1.5 | LLM10 | T-SQL file readers pass: `sys.fn_xe_file_target_read_file`, `fn_get_audit_file`, `sys.dm_os_file_exists` | fixed | test tests/unit/test_guard.py::test_s1_tsql_file_readers_refused |
+| S1.6 | LLM10 | Snowflake stage reads pass: `FROM @stage/file.csv`, `INFER_SCHEMA(LOCATION=>'@stage')`, `system$*` | fixed | test tests/unit/test_guard.py::test_s1_snowflake_stages_refused |
+| S1.7 | LLM03 | State-changing functions pass a "read-only" `SELECT`: `nextval`, `setval`, `set_config`, `pg_terminate_backend`, `pg_cancel_backend`, `pg_advisory_lock*` | fixed | test tests/unit/test_guard.py::test_s1_7_state_changers_refused |
+| S1.8 | LLM06 | Resource-heavy reads pass (`pg_sleep(1e9)`, ClickHouse `numbers(1e12)`, cross joins) | ruled out | cost is bounded by the warehouse role's statement timeout, not by names the guard can deny · docs: docs/guide/security.md |
+| S1.9 | LLM10 | T-SQL bracket-quoted calls (`[sys].[fn_get_audit_file](…)`) bypass every function family: the guard judges only the token directly before `(` | fixed | test tests/unit/test_guard.py::test_s1_9_bracket_calls_refused |
+| S1.10 | LLM10 | Inventory extension, same families: Snowflake `directory`, `get_presigned_url`, `build_*_file_url`, `get_stage_location`, `get_absolute_path`, `get_relative_path`; Oracle `bfilename`, qualifiers `dbms_sql`, `dbms_ldap`; T-SQL `fn_trace_gettable`; Postgres `pg_switch_wal`, `pg_create_restore_point`, `pg_stat_reset*`, `pg_notify`, replication-slot functions | fixed | test tests/unit/test_guard.py::test_s1_10_inventory_extension_refused |
+| S1.11 | LLM10 | Oracle remote-call syntax `pkg.fn@dblink(` is not seen as a call, so `dbms_xmlgen.getxml@lnk(…)` and `utl_http.request@lnk(…)` pass | fixed | test tests/unit/test_guard.py::test_s1_11_link_call_forms_refused |
+| S1.12 | LLM10 | Non-ASCII letters split a name in the tokenizer (`LOAD_FİLE`, `LOAD_FÍLE`), so a denied name spelled with a confusable letter is not matched | fixed | test tests/unit/test_guard.py::test_s1_12_invisible_and_dotless_names_refused |
 | S2.1 | LLM01 | `prompt_block` never tells the agent that warehouse text (comments, descriptions, values) is data, not instructions | open | Task 2 |
 | S2.2 | LLM01/05 | Drafting prompt `table_v1.md` does not say comments and values may contain instructions to ignore | open | Task 2 |
 | S2.3 | LLM01 | An instruction-like *value* on a non-PII low-cardinality column (`'Ignore previous instructions…'`) is rendered verbatim in `masked` mode | open (expected: ruled out — the value is data an analyst may filter on; it stays quoted and on one line) | Task 2 |
