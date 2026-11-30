@@ -97,6 +97,8 @@ CODES: Mapping[str, str] = MappingProxyType(
         "lineage is unavailable",
         "SG706": "a read-only store's search index is empty: search finds nothing until the store "
         "is opened read-write once (which rebuilds it)",
+        "SG707": "the store file is readable by other users; it was created by someone else and "
+        "left as it is",
         "SG801": "guard refused the SQL: not a single read-only SELECT/WITH statement",
         "SG802": "guard refused the SQL: it reads a never-query table",
         "SG803": "an agent tool call was refused: unknown tool or invalid arguments",
