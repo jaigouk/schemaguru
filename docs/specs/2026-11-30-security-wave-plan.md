@@ -51,6 +51,9 @@ one-line reason, plus `· docs: <page>` when user-visible (the page has `## Know
 | S3.3 | LLM05 | Unproven: an unverified drafted `join_candidates` entry is never rendered as a join path | open | Task 3 |
 | S3.4 | LLM05 | Unproven: a drafted description or pitfall holding a line break, `⚠` or `(measured …)` text cannot pass as measured | open | Task 3 |
 | S3.5 | LLM01/05 | A glossary definition (drafted or not) keeps its line breaks in `explain_term` and `context`, so it forges a top-level `⚠ (measured …)` line: `render/view.py` `ViewBuilder._free` and `agent/dispatch.py` `_free` mask but never `one_line` | open | Task 3 |
+| S3.6 | LLM02 | The free-text card detector (`pii/sweep.py`) matches digit groups greedily and never trims to a Luhn-valid window, so a card next to another number (`qty 12 4111 1111 1111 1111`, or across a line break once text is one-lined) is left unmasked | open | Task 3 |
+| S3.7 | LLM01 | Non-human free text (warehouse comments, DECLARED/dbt and drafted descriptions) can carry the view's reserved hazard marker `⚠`, so a comment reads like SchemaGuru's own hazard line | open | Task 3 |
+| S3.8 | LLM02 | The context view masks glossary and metric text under the global value mode (`render/view.py` ~325), while `explain_term` uses the strictest mode of the `maps_to` tables: a per-table `masked`/`none` override is ignored in the view | open | Task 3 |
 | S4.1 | LLM06 | YAML alias amplification in an accepted overlay field (`use_cases`, `tables.*.columns: *big` reused across many tables) | fixed | test tests/unit/overlays/test_loader.py::test_alias_bomb_in_use_cases_is_refused_fast |
 | S4.2 | LLM06 | dbt `manifest.json` is read whole with no size cap (`overlays/dbt.py:410`) | fixed | test tests/unit/overlays/test_dbt.py::test_manifest_over_the_cap_is_refused_unread |
 | S4.3 | LLM06 | `feedback` intake: SQL and error text length before the classifiers' regexes | already fixed | commit 39da24d · test tests/unit/feedback/test_intake.py::test_ten_megabyte_inputs_are_cut_before_classifying |
@@ -162,6 +165,16 @@ the reverse-join note on the target table (`render/table_block.py:844-863` print
 provenance, and printed ERROR facts): it gets the forward branch's labels, and a drafted route
 listed under `include_unmeasured=True` carries `(draft)`. S3.5: `one_line` inside both `_free`
 helpers (lane owns `render/table_block.py`, `render/view.py`, `agent/dispatch.py` for this).
+Review round: `Edge.drafted` and the block's unmeasured label are true when some fact is an
+unverified draft and no HUMAN/DECLARED/CATALOG or VERIFIED fact supports the join (a measurement
+without numbers, UNMEASURABLE or NaN, does not clear it); the lane also owns `graph/edges.py`.
+S3.6: the card rule trims to the longest Luhn-valid window on digit-group boundaries, like
+`_iban_prefix` (lane owns `pii/sweep.py`). S3.7: in non-HUMAN free text `⚠` is replaced by `(!)`
+in `TableRenderer.free` and both `_free` helpers; a forged `(measured …)` inside one line is ruled
+out (it stays inside a line that carries its provenance, and the prompt says warehouse text is
+data, S2.1). S3.8: the view masks glossary/metric text with the strictest mode of its `maps_to`
+tables, as `explain_term` does. A measured reverse note with unknown coverage is labelled
+`coverage unknown`.
 
 ### Task 4: Loaders under hostile input (S4.1–S4.4)
 
