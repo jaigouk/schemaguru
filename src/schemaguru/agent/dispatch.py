@@ -59,7 +59,6 @@ from schemaguru.render.table_block import (
 from schemaguru.render.view import ViewRenderer
 
 CHECK_LEDGER_KIND = "agent_check"
-_RESTRICTION = {"none": 0, "masked": 1, "raw": 2}  # lower is more restrictive
 _NOT_SWEPT = frozenset({"fingerprint"})  # a hash, not data; a hex sweep would mangle it
 _JSON_TYPES: dict[str, Callable[[Any], bool]] = {
     "string": lambda v: isinstance(v, str),
@@ -130,10 +129,6 @@ def error_text(guru: ToolHost, text: str, *, allow_raw: bool = True) -> str:
     return outbound(text, mode)[0]
 
 
-def _strictest(modes: Iterable[str]) -> str:
-    return min(modes, key=lambda m: _RESTRICTION.get(m, 0))
-
-
 def outbound_mode(guru: ToolHost, tables: Iterable[ObjectRef] = ()) -> str:
     """The most restrictive value mode over ``tables``; with none, over every configured mode
     (a result tied to no table must not widen any glob)."""
@@ -141,7 +136,7 @@ def outbound_mode(guru: ToolHost, tables: Iterable[ObjectRef] = ()) -> str:
     modes: list[str] = [ValuePolicy.for_table(t, sampling) for t in tables]
     if not modes:
         modes = [sampling.llm_values, *sampling.per_glob.values()]
-    return _strictest(modes)
+    return strictest(modes)
 
 
 def _outbound_tree(node: Any, mode: str, key: str | None = None) -> Any:

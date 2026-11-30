@@ -162,3 +162,40 @@ def test_strictest_fails_closed() -> None:
 
     assert strictest(["raw", "RAW?"]) == "none"
     assert strictest([]) == "none"
+
+
+def test_outbound_and_evidence_mode_fail_closed_on_unknown_or_empty() -> None:
+    """``outbound_mode`` and ``flbridge.evidence_mode`` use ``strictest``: an unknown mode and an
+    empty mode list give ``none`` (the old copies returned the unknown mode, or raised)."""
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from schemaguru.agent.dispatch import outbound_mode
+    from schemaguru.measure import flbridge
+
+    def sampling(llm: str) -> Any:
+        # a namespace, not SamplingConfig: the config rejects an unknown mode at load time, so
+        # this is the defence in depth behind it (a store or caller handing an odd mode through)
+        return SimpleNamespace(llm_values=llm, per_glob={}, store_raw_samples=False)
+
+    for bad in ("bogus", ""):
+        s = sampling(bad)
+        assert flbridge.evidence_mode(None, s) == "none", bad
+        host = cast(Any, SimpleNamespace(config=SimpleNamespace(sampling=s)))
+        assert outbound_mode(host) == "none", bad
+    # control: known modes keep their meaning
+    host = cast(Any, SimpleNamespace(config=SimpleNamespace(sampling=sampling("masked"))))
+    assert outbound_mode(host) == "masked"
+    assert flbridge.evidence_mode(None, sampling("masked")) == "masked"
+
+
+def test_evidence_mode_with_no_tables_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request that names no table has no modes: fail closed (``min`` of nothing raised)."""
+    from dataclasses import replace
+
+    from schemaguru.config import Config
+    from schemaguru.measure import flbridge
+
+    monkeypatch.setattr(flbridge, "_request_tables", lambda _req: [])
+    s = replace(Config().sampling, llm_values="raw", store_raw_samples=True, per_glob={})
+    assert flbridge.evidence_mode(object(), s) == "none"  # type: ignore[arg-type]
