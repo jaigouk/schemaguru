@@ -36,7 +36,8 @@ not instance: a call whose last name part (after quoting and qualification) is `
 ClickHouse/DuckDB table function (``file``, ``url``, ``s3``, ``remote``, ``postgresql``, ``jdbc``,
 ``odbc``, ``executable``, ``merge``, ``cosn``, ``oss``, ...), an environment/secret reader
 (``getenv``, ``duckdb_secrets``, ``which_secret``, ``current_setting``) or a listed name
-(``pg_read_file``, ``lo_import``, ``ts_stat``, ...). The standard SQL/JSON functions
+(``pg_read_file``, ``lo_import``, ``ts_stat``, DuckDB ``json_execute_serialized_sql``,
+``sniff_csv``, ``parquet_schema``, ``st_read*``, ...). The standard SQL/JSON functions
 ``json_query``, ``json_value`` and ``json_exists`` are carved out. A user UDF whose name matches
 a family is refused by design; the same names used as columns or aliases (not called), or
 declared (``WITH file(a) AS``, ``t AS input(a, b)``), are fine. A string literal directly after
@@ -103,10 +104,18 @@ _TEXT_SQL_FUNCTIONS = frozenset(
         "openquery",
         "openrowset",
         "opendatasource",
+        # DuckDB: runs a SELECT given as (serialised) text; reads a file's header/schema/filters
+        "json_execute_serialized_sql",
+        "sniff_csv",
+        "parquet_schema",
+        "parquet_bloom_probe",
     }
 )
 # Families, not instances: a CALL whose last name part matches is refused (user UDFs too).
-_TEXT_SQL_PREFIXES = ("dblink", "read_", "query_", "iceberg", "deltalake", "hudi", "paimon")
+_TEXT_SQL_PREFIXES = (
+    *("dblink", "read_", "query_", "iceberg", "deltalake", "hudi", "paimon"),
+    "st_read",  # DuckDB spatial: st_read, st_read_meta, st_readosm, st_readshp
+)
 _TEXT_SQL_SUFFIXES = ("_scan", "_execute", "_query", "_metadata", "cluster", "_attach")
 # standard SQL/JSON functions that match a family (``*_query``) but read nothing outside the row
 _SQL_JSON_FUNCTIONS = frozenset({"json_query", "json_value", "json_exists"})

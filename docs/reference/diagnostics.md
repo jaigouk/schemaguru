@@ -13,6 +13,7 @@ Generated from `schemaguru.diagnostics.CODES`; a test asserts the two agree.
 | SG108 | an installed plugin (entry point schemaguru.<point>) failed to load and was skipped |
 | SG109 | a value cannot be inlined for a host without bind parameters (a backslash, NUL, line terminator, quote look-alike, non-scalar or non-finite value, a timestamp whose time zone cannot give its offset, or a ' on a dialect without a doubled-quote form such as BigQuery/Databricks/Spark/Hive); the probe is refused |
 | SG110 | the crawl stopped at Budget.crawl_bytes (billed metadata bytes, where the reader reports them); its checkpoint is kept and the next crawl resumes |
+| SG111 | the crawl skipped an object whose name holds a line break or control character (such a name could forge lines of the view an agent reads) |
 | SG201 | overlay 'version' is missing or unsupported |
 | SG202 | overlay has an unknown key (a close match is suggested) |
 | SG203 | overlay reference does not resolve to anything in the store |

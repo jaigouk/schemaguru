@@ -32,6 +32,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, TypeVar
 
+from schemaguru._util.text import has_controls
 from schemaguru._util.timeutil import to_iso, utcnow
 from schemaguru.catalog.filters import ScopeFilter
 from schemaguru.catalog.protocol import (
@@ -357,6 +358,23 @@ class _Crawl:
             taken, notes[:] = list(notes), []
         self.notes.extend(d for d in taken if isinstance(d, Diagnostic))
 
+    def _safe(self, ref: ObjectRef) -> bool:
+        """False (and an SG111 note) for a name with a line break or control character: rendered,
+        it could forge a line of an agent's view (warehouse names are untrusted input)."""
+        parts = (ref.catalog, ref.schema, ref.table, ref.column)
+        if not any(p is not None and has_controls(p) for p in parts):
+            return True
+        shown = ref.canonical().encode("unicode_escape").decode("ascii")
+        self.notes.append(
+            Diagnostic(
+                "SG111",
+                Severity.WARNING,
+                f"crawl skipped {shown}: its name holds a line break or control character",
+                location=shown,
+            )
+        )
+        return False
+
     def _error(self, location: str, exc: BaseException) -> None:
         self.errors.append(
             Diagnostic(
@@ -480,7 +498,7 @@ class _Crawl:
             except Exception as e:
                 self._error(loc, e)
                 return False
-            tables = [t for t in page.items if self.filter.allows(t.ref)]
+            tables = [t for t in page.items if self.filter.allows(t.ref) and self._safe(t.ref)]
             if count_seen:
                 self.tables_seen += len(tables)
                 self.seen.add_tables(_h(t.ref) for t in tables)
@@ -544,7 +562,8 @@ class _Crawl:
             cols, cons = fut.result()
             for t in batch:
                 if cols is not None:
-                    self.store.upsert_columns(t.ref, cols.get(t.ref, []))
+                    safe = [c for c in cols.get(t.ref, []) if self._safe(c.ref)]
+                    self.store.upsert_columns(t.ref, safe)
                 if cons is not None:
                     self.store.upsert_constraints(t.ref, cons.get(t.ref, []))
 

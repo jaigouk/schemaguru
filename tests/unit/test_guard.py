@@ -716,3 +716,37 @@ def test_more_file_extensions_refused(suffix: str) -> None:
     v = check_sql(f'SELECT * FROM "data{suffix}"')
     assert not v.ok and any("path-like" in r for r in v.reasons), v.reasons
     assert check_sql(f'SELECT "data{suffix}" FROM t').ok  # a column, not a FROM item
+
+
+# --- functions that run SQL from text or read files, found by an adversarial pass ----------
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # DuckDB: runs a SELECT built from text; concat() hides the banned name from literals
+        "SELECT * FROM json_execute_serialized_sql(json_serialize_sql("
+        "concat('SELECT * FROM shop.orders_bac', 'kup_2019')))",
+        'SELECT * FROM "json_execute_serialized_sql"(x)',
+        "SELECT * FROM main.JSON_EXECUTE_SERIALIZED_SQL(x)",
+        # DuckDB: read a file's header, schema or bloom filters
+        "SELECT * FROM sniff_csv('/etc/passwd')",
+        "SELECT * FROM parquet_schema('/data/secret.parquet')",
+        "SELECT * FROM parquet_bloom_probe('/data/x.parquet', 'c', 1)",
+        # DuckDB spatial: read arbitrary GDAL-supported files
+        "SELECT * FROM st_read('/etc/passwd')",
+        "SELECT * FROM ST_Read_Meta('/data/x.shp')",
+        "SELECT * FROM st_readosm('/data/x.pbf')",
+    ],
+)
+def test_text_sql_and_file_readers_refused(sql: str) -> None:
+    v = check_sql(sql, "duckdb", never_query=[ObjectRef(None, "shop", "orders_backup_2019")])
+    assert not v.ok, sql
+    assert any("runs SQL or reads" in r for r in v.reasons), v.reasons
+
+
+def test_harmless_neighbours_of_new_denials_pass() -> None:
+    # serialising SQL to JSON runs nothing; the same names as columns or aliases are fine
+    assert check_sql("SELECT json_serialize_sql('SELECT 1')").ok
+    assert check_sql("SELECT sniff_csv, st_read FROM t").ok
+    assert check_sql("SELECT a AS parquet_schema FROM t").ok

@@ -153,3 +153,14 @@ Free-text fields go through `pii.mask_free_text` (never identifiers); SQL predic
 `pii.sweep` (`none`: every quoted literal becomes `?`, in snippets too, and in probe reasons).
 Every built-in profile and every view ends with a `pii.sweep` over its final text unless the
 policy is `raw`. The count of masked items is an `SG505` info diagnostic, never in the text.
+
+## 2026-11-30 - Warehouse text is untrusted: one line per item, hostile names not crawled
+Why: an adversarial pass (OWASP LLM Top 10, LLM01) showed a `COMMENT ON` holding line breaks
+forged view lines (a fake `⚠` hazard, a fake measured join), and a table name with a line break
+did the same in `search_tables`; the guard let DuckDB `json_execute_serialized_sql` reach a
+never-query table through `concat()`, and `sniff_csv` read a file.
+How to apply: every free text goes through `TableRenderer.free`, which calls
+`_util.text.one_line` first (all modes, raw too); `ident` escapes controls as `\uXXXX`. The crawl
+skips any table or column whose name holds a control character (`SG111`, a note, one bad item
+costs one item); `canonical()` stays the exact identity and is never escaped. New text-SQL or
+file-reading functions join `guard._TEXT_SQL_FUNCTIONS` (or a family) with a red-first test.

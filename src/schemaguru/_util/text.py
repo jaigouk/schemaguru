@@ -14,3 +14,22 @@ def name_tokens(name: str) -> list[str]:
     ``HTTPRequest`` -> ``http request``.
     """
     return [t.lower() for t in _SPLIT.split(name) if t]
+
+
+# C0/C1 controls (CR, LF, VT, FF, NEL, ...) and the Unicode line/paragraph separators: every
+# character ``str.splitlines`` breaks on, plus the other invisible controls.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def has_controls(text: str) -> bool:
+    return _CONTROL.search(text) is not None
+
+
+def one_line(text: str) -> str:
+    """Untrusted free text confined to one line: controls become single spaces."""
+    return re.sub(r" {2,}", " ", _CONTROL.sub(" ", text))
+
+
+def escape_controls(text: str) -> str:
+    """Controls shown as visible ``\\uXXXX`` escapes (for names, which must stay distinct)."""
+    return _CONTROL.sub(lambda m: f"\\u{ord(m.group()):04x}", text)

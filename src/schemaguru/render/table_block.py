@@ -22,6 +22,7 @@ from datetime import datetime
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any
 
+from schemaguru._util.text import escape_controls, one_line
 from schemaguru.graph.search import Path
 from schemaguru.knowledge.columns import LITE_MAX_COLUMNS, lite_columns
 from schemaguru.knowledge.resolve import Effective
@@ -220,7 +221,8 @@ def ident(name: str) -> str:
     """
     if _BARE.match(name) and name not in RESERVED:
         return name
-    return '"' + name.replace('"', '""') + '"'
+    # a warehouse name is untrusted: a line break in it must not start a forged view line
+    return '"' + escape_controls(name).replace('"', '""') + '"'
 
 
 def qname(ref: ObjectRef) -> str:
@@ -539,7 +541,9 @@ class _Analyser:
 
     # -- helpers
     def free(self, text: str) -> str:
-        """Free text (descriptions, pitfalls, reasons, notes) masked unless values are raw."""
+        """Free text (descriptions, pitfalls, reasons, notes) masked unless values are raw; always
+        one line, so warehouse comments or drafted text cannot forge view structure (LLM01)."""
+        text = one_line(text)
         if self.mode == "raw":
             return text
         masked, hits = mask_free_text(text)

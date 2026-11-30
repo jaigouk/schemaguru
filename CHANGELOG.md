@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- Warehouse comments, dbt descriptions and drafted text are flattened to one line when rendered,
+  so a hostile `COMMENT ON` can no longer forge view lines (a fake `⚠` hazard or a fake measured
+  join) in what an agent reads (OWASP LLM01, indirect prompt injection).
+- The crawl skips a table or column whose name holds a line break or control character, with
+  the new warning `SG111`; quoted identifiers escape control characters as `\uXXXX`.
+- `sg.guard.check_sql` refuses DuckDB `json_execute_serialized_sql` (runs a SELECT given as text,
+  which reached a `never_query` table through `concat()`), `sniff_csv`, `parquet_schema`,
+  `parquet_bloom_probe` and the spatial `st_read*` family (read files by path).
+
+### Documentation
+- Security: DuckDB has no roles; open the agent's connection with `enable_external_access=False`
+  and `lock_configuration=True`. The guard does not bound read-only query cost.
+
 ## [0.2.1] - 2026-11-27
 
 No library change: the API, the CLI and the store are those of 0.2.0.

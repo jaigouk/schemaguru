@@ -15,7 +15,7 @@
 | credentials in logs | URLs shown only as `scheme://host[:port]`; anything that does not parse cleanly becomes `scheme://***`; driver errors are scrubbed in CLI output | pass credentials by environment or secret store, not on shared command lines |
 | an agent running harmful SQL | SchemaGuru never executes agent SQL; `sg.guard.check_sql` is an optional pre-check | run agent SQL under a read-only role with resource limits |
 | an agent reading a forbidden table | a `never_query` table is listed in every view's never-query block and its own block is marked `⚠ NEVER QUERY: <reason>`; the guard refuses SQL that names it | **revoke the role's access**; `never_query` only steers a cooperative agent |
-| prompt injection through warehouse text | warehouse comments and descriptions are passed on as text (masked by the value policy), never interpreted; agent tools accept only arguments matching their JSON schema (`SG803` otherwise) | treat warehouse text and model output as untrusted in your host |
+| prompt injection through warehouse text | warehouse comments, descriptions and drafted text are passed on as text (masked by the value policy), never interpreted, and flattened to one line so they cannot forge a view line (a fake `⚠` or a fake measured join); an object whose *name* holds a line break or control character is not crawled (`SG111`); agent tools accept only arguments matching their JSON schema (`SG803` otherwise) | treat warehouse text and model output as untrusted in your host |
 
 ## What is stored, and where
 
