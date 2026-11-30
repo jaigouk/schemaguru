@@ -612,3 +612,60 @@ def test_error_text_scrubs_credentials(planted: Callable[..., Guru], mode: str) 
 
     shown = error_text(planted(mode), LEAKY)
     assert "p4ssw0rd" not in shown and "hunter2" not in shown
+
+
+# --- wave 2 S5.2: an SG804 message never carries a value, a URL credential or a token ---------
+
+S804_ATTACKS = [
+    "boom connecting postgresql://u:pw@h/db for alice.smith@example.com "
+    "token 0123456789abcdef0123456789abcdef value 'Alice Smith' done",
+    "boom POSTGRESQL://U:PW@H/DB alice.smith@example.com 0123456789ABCDEF0123456789ABCDEF",
+    "boom postgres://u:'p w'@h/db 'alice.smith@example.com' <alice.smith@example.com>",
+    "boom token=0123456789abcdef0123456789abcdef in shop.customers 'Alice Smith'",
+]
+S804_SECRETS = ("pw@", "PW@", "p w", "alice.smith", "0123456789abcdef", "0123456789ABCDEF", "Alice")
+
+
+def _sg804(planted: Callable[..., Guru], monkeypatch: Any, mode: str, exc: Exception) -> Any:
+    def boom(*a: Any, **k: Any) -> Any:
+        raise exc
+
+    g = planted(mode)
+    monkeypatch.setattr(g, "find_path", boom)
+    return call(g, "find_join_path", {"from": "orders", "to": "customers"})
+
+
+@pytest.mark.parametrize("mode", ["raw", "masked", "none"])
+@pytest.mark.parametrize("message", S804_ATTACKS)
+def test_sg804_never_carries_url_email_or_token(
+    planted: Callable[..., Guru], monkeypatch: Any, mode: str, message: str
+) -> None:
+    out = _sg804(planted, monkeypatch, mode, RuntimeError(message))
+    text = json.dumps(out)
+    assert out["error"]["code"] == "SG804" and out["error"]["type"] == "RuntimeError"
+    assert not [s for s in S804_SECRETS if s in text], text
+    assert out["error"]["message"].startswith("boom")  # masked, not dropped (negative control)
+
+
+@pytest.mark.parametrize("mode", ["raw", "masked", "none"])
+def test_sg804_repr_quoted_value_is_hidden(
+    planted: Callable[..., Guru], monkeypatch: Any, mode: str
+) -> None:
+    out = _sg804(planted, monkeypatch, mode, KeyError("a1@example.com"))
+    assert out["error"] == {"code": "SG804", "type": "KeyError", "message": "?"}
+
+
+@pytest.mark.parametrize("mode", ["masked", "none"])
+def test_sg804_masked_output_is_unchanged(
+    planted: Callable[..., Guru], monkeypatch: Any, mode: str
+) -> None:
+    out = _sg804(planted, monkeypatch, mode, RuntimeError(S804_ATTACKS[0]))
+    assert out["text"] == (
+        "SG804 boom connecting postgresql://h for <email> token <secret> value ? done"
+    )
+
+
+def test_sg803_in_raw_mode_still_echoes_the_quoted_value(planted: Callable[..., Guru]) -> None:
+    """Negative control: only SG804 is forced off raw; a refused name echoes as before."""
+    out = call(planted("raw"), "describe_table", {"table": "wholesale_xq_secret"})
+    assert out["error"]["code"] == "SG803" and "wholesale_xq_secret" in out["error"]["message"]

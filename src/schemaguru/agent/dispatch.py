@@ -3,8 +3,8 @@
 * **Errors are results.** A refused call (unknown tool, bad arguments, unknown or ambiguous
   name, a tool not offered) is ``{"error": {"code": "SG803", "message": ...}, "text": ...}``;
   an ambiguous bare name adds ``candidates`` (never a guess). Anything unexpected is
-  ``SG804`` with the exception's type name and a masked message. A refused claim check is
-  ``SG301``/``SG302`` (the measurement budget).
+  ``SG804`` with the exception's type name and a masked message (masked even when values are
+  raw). A refused claim check is ``SG301``/``SG302`` (the measurement budget).
 * **Tool results are outbound LLM payloads (spec 11).** Every value goes through the
   renderer's value policy (:class:`~schemaguru.render.table_block.ValuePresenter`: a PII column
   shows a whole shape token or ``<masked>``; ``none`` shows counts only); every free-text field
@@ -105,19 +105,23 @@ def _cut(m: re.Match[str]) -> str:
     return f'"{m.group(2)}…"'
 
 
-def error_text(guru: ToolHost, text: str) -> str:
+def error_text(guru: ToolHost, text: str, *, allow_raw: bool = True) -> str:
     """An error message as it leaves (spec 11): unless values are raw, every quoted literal
     (a caller's value, a value quoted by a backend) becomes ``?``; raw keeps them, cut to
     ``MAX_ECHO`` characters. Then free-text masking and the outbound sweep. The tools' own
     argument names are written in backticks, so they stay readable.
 
     Credentials (URL userinfo, ``password=...`` and the like) are scrubbed first, in every
-    mode: ``raw`` opts into data values, never into secrets."""
+    mode: ``raw`` opts into data values, never into secrets. ``allow_raw=False`` (SG804: an
+    unexpected exception's text, not a value the operator chose to see) masks as ``masked``
+    even when values are raw."""
     text = scrub_text(text)
     try:
         mode = outbound_mode(guru)
     except Exception:
         mode = "none"  # cannot tell: the most restrictive
+    if mode == "raw" and not allow_raw:
+        mode = "masked"
     if mode == "raw":
         return _LONG_QUOTE.sub(_cut, text)
     text = _QUOTED.sub("?", text)
@@ -533,7 +537,7 @@ def handle_tool_call(guru: ToolHost, name: str, args: Mapping[str, Any]) -> dict
     except SchemaGuruError as e:
         return _error("SG803", error_text(guru, f"{name}: {e}"))
     except Exception as e:  # a tool result is always JSON (spec 18.1)
-        return _error("SG804", error_text(guru, str(e)), type=type(e).__name__)
+        return _error("SG804", error_text(guru, str(e), allow_raw=False), type=type(e).__name__)
 
 
 __all__ = ["CHECK_LEDGER_KIND", "ToolError", "error_text", "handle_tool_call", "outbound_mode"]
