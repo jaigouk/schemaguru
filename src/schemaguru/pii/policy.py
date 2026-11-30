@@ -144,6 +144,15 @@ def _contains(a: str, b: str) -> bool:
 _RESTRICTION = {"none": 0, "masked": 1, "raw": 2}  # lower is more restrictive
 
 
+def strictest(modes: Iterable[str]) -> Mode:
+    """The most restrictive of ``modes`` (text tied to several tables takes the strictest).
+
+    Fails closed: an unknown mode counts as ``none``, and so does an empty ``modes``.
+    """
+    known = [cast(Mode, m) if m in _RESTRICTION else "none" for m in modes]
+    return min(known, key=_RESTRICTION.__getitem__, default="none")
+
+
 def glob_matches(glob: str, ref: ObjectRef) -> bool:
     """Whether a ``per_glob`` key covers ``ref``'s table (case-insensitive; see ValuePolicy)."""
     table = ref.table_ref()

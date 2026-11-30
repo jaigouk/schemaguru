@@ -31,7 +31,7 @@ from schemaguru.model.joins import JoinRef
 from schemaguru.model.refs import ObjectRef
 from schemaguru.overlays.schema import GLOBAL_SUBJECT
 from schemaguru.pii.mask import mask_free_text
-from schemaguru.pii.policy import _RESTRICTION, ValuePolicy
+from schemaguru.pii.policy import ValuePolicy, strictest
 from schemaguru.render import formats
 from schemaguru.render.fragments import render_join_snippet
 from schemaguru.render.knowledge import TableKnowledge, collect
@@ -273,7 +273,7 @@ class ViewRenderer:
         if isinstance(table, ObjectRef):
             return str(ValuePolicy.for_table(table, sampling))
         modes = [sampling.llm_values, *(ValuePolicy.for_table(t, sampling) for t in table)]
-        return min(modes, key=lambda m: _RESTRICTION.get(m, 0))
+        return strictest(modes)
 
     def _free(
         self,

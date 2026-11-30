@@ -146,3 +146,19 @@ def test_contains_class_range_interior() -> None:  # A1.15
     assert not _contains("[!b]", "[!a-c]")
     assert _contains("[!a-f]", "[!b-d]")
     assert not _contains("[a-z]", "[a-mo-z]")  # 'n' is only an interior character
+
+
+def test_strictest_takes_the_most_restrictive_mode() -> None:
+    from schemaguru.pii.policy import strictest
+
+    assert strictest(["raw", "masked"]) == "masked"
+    assert strictest(["raw", "none", "masked"]) == "none"
+    assert strictest(["raw", "raw"]) == "raw"  # control: raw only when every mode is raw
+
+
+def test_strictest_fails_closed() -> None:
+    """An unknown mode or no mode at all is the most restrictive, never a pass-through."""
+    from schemaguru.pii.policy import strictest
+
+    assert strictest(["raw", "RAW?"]) == "none"
+    assert strictest([]) == "none"

@@ -46,7 +46,7 @@ from schemaguru.model.facts import Fact, Provenance, Status
 from schemaguru.model.refs import ObjectRef
 from schemaguru.overlays.schema import GLOBAL_SUBJECT
 from schemaguru.pii import ValuePolicy, mask_free_text
-from schemaguru.pii.policy import Mode
+from schemaguru.pii.policy import Mode, strictest
 from schemaguru.render.lineage import lineage_text
 from schemaguru.render.table_block import (
     ValuePresenter,
@@ -383,7 +383,7 @@ def _explain_term(guru: ToolHost, args: dict[str, Any]) -> dict[str, Any]:
         if isinstance(name, str) and name.strip().casefold() == term:
             found.append((f, name, _maps_to(f.value.get("maps_to"))))
     tables = [t for _, _, ts in found for t in ts]
-    mode = _strictest([outbound_mode(guru, tables), guru.config.sampling.llm_values])
+    mode = strictest([outbound_mode(guru, tables), guru.config.sampling.llm_values])
     entries: list[dict[str, Any]] = []
     for f, name, maps in found:
         definition = f.value.get("definition")
