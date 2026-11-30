@@ -163,6 +163,63 @@ def _iban_sub(text: str) -> str:
     return "<iban>" + text[len(text[:end].rstrip()) :]
 
 
+# A run of digit groups. Separators: space, '-', '.', '/', Unicode dashes, NBSP, narrow NBSP,
+# two spaces, ' - '. The boundary is "not a digit", so a card glued to a word (``x4111...``,
+# ``ref-4111 ...``, ``...1111@x``) is found. Linear: a separator is never a digit. A leading
+# ``+`` is taken where the phone rule would see it, so an E.164 number stays a ``<phone>``.
+_CARD_SEP = r"(?: - |  ?|[-./\u2010-\u2015\u00a0\u202f])"
+_DIGIT_RUN = re.compile(rf"(?:(?<![\w+])\+)?(?<!\d)\d+(?:{_CARD_SEP}\d+)*(?!\d)")
+_DIGIT_GROUP = re.compile(r"\d+")
+
+
+def _card_ok(run: str) -> bool:
+    """Whether some window of whole digit groups, 13-19 digits, passes Luhn (not one repeated
+    digit). The whole run is then masked as ``<card>``: recall over precision, a number
+    list holding a Luhn-valid window is over-masked by design (S3.6 revised). A whole E.164
+    run never gets here: :func:`_e164_run` masked it as ``<phone>`` first.
+
+    The digits are stripped once; Luhn sums come from prefix sums per position parity, so each
+    window costs O(1) and a run costs O(groups * 19).
+    """
+    groups = [m.group() for m in _DIGIT_GROUP.finditer(run)]
+    digits = "".join(groups)
+    starts = [0]
+    for g in groups:
+        starts.append(starts[-1] + len(g))
+    # plain[p][k] / dbl[p][k]: sum over positions m < k with m % 2 == p of the digit / of its
+    # Luhn double; same[k]: start of the stretch of equal digits that holds position k
+    plain = ([0], [0])
+    dbl = ([0], [0])
+    same: list[int] = []
+    for k, ch in enumerate(digits):
+        v = int(ch)
+        for p in (0, 1):
+            on = k % 2 == p
+            plain[p].append(plain[p][-1] + (v if on else 0))
+            dbl[p].append(dbl[p][-1] + ((2 * v - 9 if v > 4 else 2 * v) if on else 0))
+        same.append(same[-1] if k and digits[k - 1] == ch else k)
+    for i in range(len(groups)):
+        a = starts[i]
+        for j in range(i + 1, len(starts)):
+            b = starts[j]
+            if b - a > 19:
+                break
+            if b - a < 13 or same[b - 1] <= a:
+                continue
+            last = (b - 1) % 2  # the rightmost digit is never doubled
+            total = plain[last][b] - plain[last][a] + dbl[1 - last][b] - dbl[1 - last][a]
+            if total % 10 == 0:
+                return True
+    return False
+
+
+def _e164_run(run: str) -> bool:
+    """A digit run that is one whole E.164 number: the card rule's phone exemption. The whole run
+    becomes ``<phone>`` here, so a later rule cannot mask only part of it (an IP-shaped
+    ``+1.2.3.4 567890128`` left ``+<ip> 567890128``)."""
+    return run.startswith("+") and d.E164_RE.fullmatch(run) is not None and d.phone_ok(run)
+
+
 _RULES: tuple[_Rule, ...] = (
     ("secret", _b(d.JWT_RE.pattern), d.jwt_ok, _tok("<secret>")),
     ("secret", _KV_PASSWORD, _password_ok, _kv_sub_for(_KV_PASSWORD)),
@@ -173,7 +230,8 @@ _RULES: tuple[_Rule, ...] = (
     ("email", re.compile(d.EMAIL_RE.pattern), lambda _m: True, _tok("<email>")),
     ("uuid", _b(d.UUID_RE.pattern), lambda _m: True, _tok("<uuid>")),
     ("iban", _b(d.IBAN_RE.pattern), _iban_ok, _iban_sub),
-    ("card", _b(d.CARD_RE.pattern), d.card_ok, _tok("<card>")),
+    ("phone", _DIGIT_RUN, _e164_run, _tok("<phone>")),
+    ("card", _DIGIT_RUN, _card_ok, _tok("<card>")),
     ("ip", re.compile(rf"(?<![\w.]){d.IPV4_RE.pattern}(?![\w]|\.\d)"), d.ipv4_ok, _tok("<ip>")),
     ("ip", re.compile(rf"(?<![\w:]){d.IPV6_RE.pattern}(?![\w:])"), d.ipv6_ok, _tok("<ip>")),
     ("hex", _b(d.HEX_RE.pattern), d.hex_ok, lambda m: f"<hex{len(m)}>"),
@@ -192,10 +250,28 @@ _RULES: tuple[_Rule, ...] = (
 )
 
 
+_MAX_PASSES = 3
+
+
 def sweep_detail(payload: str) -> tuple[str, list[str]]:
-    """Return the masked text and the category of every hit, in rule order."""
+    """Return the masked text and the category of every hit, in rule order.
+
+    Rules run again until the text is stable (at most :data:`_MAX_PASSES` passes), so masking
+    is a fixed point: a placeholder can expose a new boundary (``+<phone>+4915...``) that a
+    second sweep would otherwise mask (S3.10).
+    """
     hits: list[str] = []
     text = payload
+    for _ in range(_MAX_PASSES):
+        before = text
+        text = _pass(text, hits)
+        if text == before:
+            break
+    return text, hits
+
+
+def _pass(text: str, hits: list[str]) -> str:
+    """One pass of every rule over ``text``; each hit's category is appended to ``hits``."""
     for category, rx, ok, token in _RULES:
 
         def repl(
@@ -210,13 +286,14 @@ def sweep_detail(payload: str) -> tuple[str, list[str]]:
             return token(m.group(0))
 
         text = rx.sub(repl, text)
-    return text, hits
+    return text
 
 
 def sweep(payload: str) -> tuple[str, int]:
     """Mask every detector hit inside ``payload``; return ``(masked_text, hit_count)``.
 
-    Idempotent: a masked token matches no rule, so sweeping twice reports zero hits.
+    Idempotent: the result is a fixed point (see :func:`sweep_detail`), so sweeping twice
+    reports zero hits.
     """
     text, hits = sweep_detail(payload)
     return text, len(hits)

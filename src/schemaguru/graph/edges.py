@@ -10,7 +10,7 @@ malformed fact costs exactly one edge and reports ``SG601``.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Literal
@@ -40,6 +40,45 @@ _UNUSABLE = frozenset({Status.ERROR, Status.UNMEASURABLE})
 _EMPTY: Mapping[str, Any] = MappingProxyType({})
 
 
+_PERSON = frozenset({Provenance.HUMAN, Provenance.DECLARED, Provenance.CATALOG})
+_REFUTED = frozenset({Status.ERROR, Status.CONTRADICTED})
+
+
+def join_drafted(facts: Iterable[Fact]) -> bool:
+    """A join known only from an unchecked draft (S3.3).
+
+    True when some fact is an unverified draft and no HUMAN/DECLARED/CATALOG fact (not failed or
+    contradicted) and no VERIFIED fact supports the join. A measurement without numbers
+    (UNMEASURABLE, ERROR, NaN) supports nothing, so it never clears the tag.
+    """
+    fs = list(facts)
+    draft = any(f.provenance is Provenance.DRAFTED and f.status is not Status.VERIFIED for f in fs)
+    backed = any(
+        f.status is Status.VERIFIED or (f.provenance in _PERSON and f.status not in _REFUTED)
+        for f in fs
+    )
+    return draft and not backed
+
+
+def _no_number(x: object) -> bool:
+    return x is None or (isinstance(x, float) and not math.isfinite(x))
+
+
+def join_numberless(f: Fact) -> bool:
+    """A JOIN measurement with neither a finite ``match_rate`` nor a finite ``coverage``.
+
+    It is skipped when the current measurement is picked, as UNMEASURABLE is, so an older
+    numeric measurement still applies. A non-number (a string) is malformed, not numberless:
+    it is picked and reported (SG601).
+    """
+    v = f.value
+    return (
+        f.kind.name == "JOIN"
+        and isinstance(v, Mapping)
+        and all(_no_number(v.get(k)) for k in ("match_rate", "coverage"))
+    )
+
+
 class MalformedJoin(ValueError):
     """A JOIN fact whose value cannot be read as join numbers."""
 
@@ -59,6 +98,9 @@ class Edge:
     measured: bool = True
     estimated: bool = False
     fact_id: str | None = field(default=None)
+    # an unmeasured candidate known only from an unchecked draft (rendered "(draft)"): see
+    # :func:`join_drafted`
+    drafted: bool = False
     # Precomputed once: search touches these millions of times (canonical strings are dear).
     key: str = field(init=False, repr=False)
     left_table: ObjectRef = field(init=False, repr=False)
@@ -110,10 +152,15 @@ def _pick_measurement(eff: Effective) -> Fact | None:
     """The newest exact usable measurement, else the newest sampled one.
 
     ``Effective.all`` is ordered by provenance and then newest first. ERROR/UNMEASURABLE facts
-    never stand in for a good measurement.
+    never stand in for a good measurement, nor does one without numbers
+    (:func:`join_numberless`).
     """
     usable = [
-        f for f in eff.all if f.provenance is Provenance.MEASURED and f.status not in _UNUSABLE
+        f
+        for f in eff.all
+        if f.provenance is Provenance.MEASURED
+        and f.status not in _UNUSABLE
+        and not join_numberless(f)
     ]
     exact = [
         f for f in usable if f.status is not Status.ESTIMATED and method_class(f.method) == "exact"
@@ -175,7 +222,7 @@ def build_edges(
             estimated = fact.status is Status.ESTIMATED or method_class(fact.method) == "sampled"
             out.append(Edge(join, MappingProxyType(value), verdict, True, estimated, fact.id))
         elif cfg.include_unmeasured:  # declared/drafted/failed: a candidate with no numbers
-            out.append(Edge(join, _EMPTY, None, False, False, None))
+            out.append(Edge(join, _EMPTY, None, False, False, None, join_drafted(eff.all)))
     return out
 
 

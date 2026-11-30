@@ -20,9 +20,10 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
-from typing import Any
+from typing import Any, TypeGuard
 
-from schemaguru._util.text import escape_controls, one_line
+from schemaguru._util.text import escape_controls, has_controls, one_line
+from schemaguru.graph.edges import join_drafted, join_numberless
 from schemaguru.graph.search import Path
 from schemaguru.knowledge.columns import LITE_MAX_COLUMNS, lite_columns
 from schemaguru.knowledge.resolve import Effective
@@ -232,13 +233,15 @@ def qname(ref: ObjectRef) -> str:
 
 
 def quote(v: object) -> str:
+    """A value as SQL text; a warehouse value is untrusted, so its controls are escaped and it
+    stays one quoted item on its line (S2.4)."""
     if v is None:
         return "NULL"
     if isinstance(v, bool):
         return "TRUE" if v else "FALSE"
     if isinstance(v, (int, float)):
         return str(v)
-    return "'" + str(v).replace("'", "''") + "'"
+    return "'" + escape_controls(str(v)).replace("'", "''") + "'"
 
 
 def capped(items: Sequence[str], cap: int, sep: str = ",") -> str:
@@ -300,7 +303,7 @@ def join_number(m: Fact, key: str) -> str:
     frac = fraction_of(m)
     if sampled and isinstance(est, Mapping):
         return estimate_text(est, frac)
-    if not isinstance(val, (int, float)) or isinstance(val, bool):
+    if not _finite(val):  # NaN/inf are unknown, as the graph reads them
         return "unknown"
     if sampled:  # an estimate even when no interval was stored
         f = _fraction(frac)
@@ -370,11 +373,19 @@ def _cards_conflict(declared: str, measured: str) -> bool:
 
 
 def pick_measured(eff: Effective | None, *, allow_sampled: bool = True) -> Fact | None:
-    """The newest usable exact measurement, else the newest sampled one (spec 8.5, 8.6)."""
+    """The newest usable exact measurement, else the newest sampled one (spec 8.5, 8.6).
+
+    A JOIN measurement without numbers is skipped as the graph skips it
+    (:func:`~schemaguru.graph.edges.join_numberless`), so an older numeric one still applies.
+    """
     if eff is None:
         return None
     usable = sorted(
-        (f for f in eff.all if f.provenance is _P.MEASURED and f.status not in _UNUSABLE),
+        (
+            f
+            for f in eff.all
+            if f.provenance is _P.MEASURED and f.status not in _UNUSABLE and not join_numberless(f)
+        ),
         key=lambda f: (-_when_key(f), f.id),
     )
     exact = [
@@ -384,6 +395,34 @@ def pick_measured(eff: Effective | None, *, allow_sampled: bool = True) -> Fact 
         return exact[0]
     sampled = [f for f in usable if f not in exact]
     return sampled[0] if sampled and allow_sampled else None
+
+
+def _finite(x: object) -> TypeGuard[float]:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _join_measured(eff: Effective) -> Fact | None:
+    """``pick_measured`` for a join, but a measurement without numbers (NaN, inf or missing
+    rates) is no measurement: the join is shown as unmeasured, as the graph treats it."""
+    m = pick_measured(eff)
+    if m is None or not (_finite(m.value.get("match_rate")) or _finite(m.value.get("coverage"))):
+        return None
+    return m
+
+
+def _join_label(eff: Effective) -> Fact | None:
+    """The fact an unmeasured join is labelled by: its unchecked draft when only a draft
+    supports it (:func:`~schemaguru.graph.edges.join_drafted`), else the primary."""
+    if join_drafted(eff.all):
+        drafts = [f for f in eff.all if is_draft(f) and f.status is not _S.ERROR]
+        if drafts:
+            return drafts[0]
+    return eff.primary
+
+
+def _join_tag(eff: Effective) -> str:
+    """``(draft)`` on a join known only from an unchecked draft, whatever else failed (S3.3)."""
+    return " (draft)" if join_drafted(eff.all) else ""
 
 
 def _unmeasurable(eff: Effective | None) -> Fact | None:
@@ -412,6 +451,13 @@ def _wrap(pred: str) -> str:
 
 def severity(f: Fact) -> str:
     return "critical" if f.value.get("severity") == "critical" else "warn"
+
+
+def untrusted_text(text: str, *, human: bool = False) -> str:
+    """Free text on one line; the view's hazard marker ``⚠`` is SchemaGuru's own, so in text a
+    person did not write (warehouse comments, declared and drafted text) it becomes ``(!)``."""
+    text = one_line(text)
+    return text if human else text.replace(WARN, "(!)")
 
 
 def pitfall_text(f: Fact, free: Callable[[str], str] | None = None) -> str:
@@ -540,10 +586,11 @@ class _Analyser:
         }
 
     # -- helpers
-    def free(self, text: str) -> str:
+    def free(self, text: str, *, human: bool = False) -> str:
         """Free text (descriptions, pitfalls, reasons, notes) masked unless values are raw; always
-        one line, so warehouse comments or drafted text cannot forge view structure (LLM01)."""
-        text = one_line(text)
+        one line, so warehouse comments or drafted text cannot forge view structure (LLM01).
+        Unless a person wrote it (``human``), the view's hazard marker becomes ``(!)``."""
+        text = untrusted_text(text, human=human)
         if self.mode == "raw":
             return text
         masked, hits = mask_free_text(text)
@@ -619,14 +666,16 @@ class _Analyser:
                     f"description {'draft ' if is_draft(p) else ''}failed: {self.reason(p)}{tag(p)}"
                 )
             elif isinstance(text, str) and text.strip():
-                a.description = self.free(text.strip()) + tag(p)
+                human = p.provenance is _P.HUMAN
+                a.description = self.free(text.strip(), human=human) + tag(p)
                 self.used.append(p)
         if a.description is None and k.table is not None and k.table.comment:
             a.description = self.free(k.table.comment.strip())
         nq = k.get("NEVER_QUERY")
         if nq is not None and nq.primary is not None and nq.primary.status is not _S.ERROR:
             a.never_query = self.free(
-                str(nq.primary.value.get("reason") or "no reason given")
+                str(nq.primary.value.get("reason") or "no reason given"),
+                human=nq.primary.provenance is _P.HUMAN,
             ) + tag(nq.primary)
             self.used.append(nq.primary)
         pf = k.get("PITFALL")
@@ -636,15 +685,18 @@ class _Analyser:
             items.sort(
                 key=lambda f: (f.value.get("severity") != "critical", str(f.value.get("rule")))
             )
+            human = prov is _P.HUMAN
             for f in items:
-                a.pitfalls.append((severity(f), pitfall_text(f, self.free)))
+                text = pitfall_text(f, lambda t: self.free(t, human=human))
+                a.pitfalls.append((severity(f), text))
                 self.used.append(f)
         uc = k.get("USE_CASES")
         if uc is not None and uc.primary is not None and uc.primary.status is not _S.ERROR:
             qs = uc.primary.value.get("questions")
             if isinstance(qs, list) and qs:
                 label = "Answers (draft)" if is_draft(uc.primary) else "Answers"
-                a.answers = f"{label}: " + "; ".join(self.free(str(q)) for q in qs)
+                human = uc.primary.provenance is _P.HUMAN
+                a.answers = f"{label}: " + "; ".join(self.free(str(q), human=human) for q in qs)
                 self.used.append(uc.primary)
 
     def soft_delete(self) -> None:
@@ -813,7 +865,8 @@ class _Analyser:
                 newest_text, newest_key = "", "hidden"
             else:
                 shown = self.shown(col, mv)
-                plain = str(mv) if shown == quote(mv) else shown  # a timestamp needs no quotes
+                # a timestamp needs no quotes; its controls stay escaped as quote() escapes them
+                plain = escape_controls(str(mv)) if shown == quote(mv) else shown
                 newest_text, newest_key = f": {plain}", plain
             age_text = (
                 f", age {sig4(float(age) / 86400)} days" if isinstance(age, (int, float)) else ""
@@ -843,22 +896,30 @@ class _Analyser:
             if outgoing:
                 self.outgoing(eff, join)
             if join.right[0].table_ref() == k.ref and len(join.right) == 1:
-                m = pick_measured(eff)
+                m = _join_measured(eff)
                 rate = None if m is None else m.value.get("match_rate")
                 if (
-                    rate is not None
+                    _finite(rate)
                     and join_verdict(rate, g.ok_threshold, g.weak_threshold) == "BROKEN"
                 ):
                     continue
                 cov = None if m is None else m.value.get("coverage")
                 src = ", ".join(qname(c) for c in join.left)
                 text = f"← {src}"
-                if m is not None and isinstance(cov, (int, float)):
+                if m is None:
+                    # the forward side's label: a draft says so, a failed fact says nothing
+                    p = _join_label(eff)
+                    if p is None or p.status is _S.ERROR:
+                        continue
+                    self.used.append(p)
+                    text += f" ({self.unmeasured_how(eff, p)}){_join_tag(eff)}"
+                else:
                     # a measured number always says how it is known (spec 2 G6); a sampled
-                    # one says so inside join_number
+                    # one says so inside join_number; an unknown coverage says so too
                     sampled = m.status is _S.ESTIMATED or method_class(m.method) == "sampled"
                     how = "" if sampled else f", {phrase(m)}"
-                    text += f" (coverage {join_number(m, 'coverage')}{how})"
+                    known = join_number(m, "coverage") if _finite(cov) else "unknown"
+                    text += f" (coverage {known}{how})"
                 col = join.right[0].column
                 assert col is not None
                 inbound.setdefault(col, []).append(text)
@@ -890,6 +951,17 @@ class _Analyser:
             else:
                 self.a.table_lines.append((LITE_UP, f"({lcols}) {text}"))
 
+    def unmeasured_how(self, eff: Effective, p: Fact) -> str:
+        """How a join with no usable measurement is known (both directions say the same)."""
+        u = _unmeasurable(eff)
+        if u is not None:
+            return f"unmeasurable: {self.reason(u)}"
+        if p.provenance is _P.DRAFTED:
+            return "candidate, not measured"
+        if p.provenance is _P.MEASURED:
+            return f"{phrase(p)}, no numbers"
+        return f"{phrase(p)}, not measured"
+
     def outgoing(self, eff: Effective, join: JoinRef) -> None:
         g = self.cfg.graph
         target = ", ".join(qname(c) for c in join.right)
@@ -898,27 +970,23 @@ class _Analyser:
         col = names[0] if len(names) == 1 else None
         lead = ident(names[0]) if col is not None else f"({lcols})"
         cast = f" (cast to {join.cast_to})" if join.cast_to else ""
-        m = pick_measured(eff)
+        m = _join_measured(eff)
         exp = eff.expectation
         if m is None:
-            p = eff.primary
+            p = _join_label(eff)
             if p is None or p.status is _S.ERROR:
                 return
-            u = _unmeasurable(eff)
-            if u is not None:
-                how = f"unmeasurable: {self.reason(u)}"
-            elif p.provenance is _P.DRAFTED:
-                how = "candidate, not measured"
-            else:
-                how = f"{phrase(p)}, not measured"
+            how, dtag = self.unmeasured_how(eff, p), _join_tag(eff)
             self.used.append(p)
-            text = f"→ {target}{cast} ({how}){tag(p)}"
-            self.a.keys.append(f"{lead} → {target} ({how}){tag(p)}")
-            self.keyed(col, LITE_UP, f"JOIN {lcols} -> {target} {how.replace(', ', ' ')}{tag(p)}")
+            text = f"→ {target}{cast} ({how}){dtag}"
+            self.a.keys.append(f"{lead} → {target} ({how}){dtag}")
+            self.keyed(col, LITE_UP, f"JOIN {lcols} -> {target} {how.replace(', ', ' ')}{dtag}")
         else:
             self.used.append(m)
             v = m.value
             rate, cov, card = v.get("match_rate"), v.get("coverage"), v.get("cardinality")
+            # the graph's rule: a non-finite rate is unknown (never BROKEN), not a number
+            rate, cov = (x if _finite(x) else None for x in (rate, cov))
             verdict = None if rate is None else join_verdict(rate, g.ok_threshold, g.weak_threshold)
             sampled = m.status is _S.ESTIMATED or method_class(m.method) == "sampled"
 
@@ -997,7 +1065,8 @@ class _Analyser:
                 draft = "draft " if is_draft(p) else ""
                 self.warn(f"{ident(name)} description {draft}failed: {self.reason(p)}{tag(p)}")
             elif isinstance(p.value.get("text"), str):
-                self.note(name, FULL_ONLY, self.free(str(p.value["text"]).strip()) + tag(p))
+                text = self.free(str(p.value["text"]).strip(), human=p.provenance is _P.HUMAN)
+                self.note(name, FULL_ONLY, text + tag(p))
                 self.used.append(p)
         elif col.comment:
             self.note(name, FULL_ONLY, self.free(col.comment.strip()))
@@ -1136,6 +1205,16 @@ class _Analyser:
         if isinstance(value, str) and TOKEN.match(value):
             return value  # masked at storage already
         masked, category = mask_value(value)
+        if isinstance(value, str) and has_controls(value):
+            # a control can split a shape (S3.9): as a separator (``4111\t1111...``, the
+            # ``one_line`` form) or inside a token (``jane.doe@exam\x00ple.com``, the form with
+            # controls removed). The first form with a hit is shown masked; otherwise as today.
+            joined = "".join(ch for ch in value if not has_controls(ch))
+            for form in (one_line(value), joined):
+                form_masked, form_category = mask_value(form)
+                if form_category is not None:
+                    masked, category = form_masked, form_category
+                    break
         whole = bool(TOKEN.match(masked))
         if column in self.pii_cols:
             # a personal column shows a whole shape token or nothing: a partial hit
@@ -1246,7 +1325,8 @@ class _Analyser:
             if f.provenance is _P.MEASURED or f.status is _S.ERROR:
                 continue
             raw_means, stored = f.value.get("means"), f.value.get("stored_as")
-            note = None if raw_means is None else self.free(str(raw_means))
+            human = f.provenance is _P.HUMAN
+            note = None if raw_means is None else self.free(str(raw_means), human=human)
             if f.provenance is _P.DRAFTED and stored:
                 how = "" if is_draft(f) else f" ({phrase(f)})"
                 self.warn(f"{q}: stored as {stored}, holds {note}{how}{tag(f)}")
@@ -1504,6 +1584,8 @@ def render_path(path: Path, *, snippet: str | None = None) -> list[str]:
         if not hop.edge.measured:
             extra.append("unmeasured")
         tail = f" ({', '.join(extra)})" if extra else ""
+        if hop.edge.drafted:
+            tail += " (draft)"
         lines.append(f"    {_side(child, join.left)} = {_side(parent, join.right)}{tail}")
     if snippet:
         first, *rest = snippet.splitlines()

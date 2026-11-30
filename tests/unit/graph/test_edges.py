@@ -48,6 +48,44 @@ def test_nan_and_inf_are_unmeasured() -> None:
     assert len(only_cov) == 1 and only_cov[0].value["coverage"] is None
 
 
+def _older_sample(f: Fact) -> Fact:
+    """An older sampled measurement. One exact JOIN measurement replaces the last (one fact id
+    per method class), so an older number coexists with a newer exact one only as a sample."""
+    from dataclasses import replace
+    from datetime import timedelta
+
+    assert f.observed_at is not None
+    return replace(f, observed_at=f.observed_at - timedelta(days=5))
+
+
+def test_numberless_measurement_never_hides_an_older_broken_one() -> None:
+    """A newer measurement without numbers (NaN or missing rates) is skipped, as UNMEASURABLE
+    is, so the older numeric measurement still refuses the join, unmeasured routes included."""
+    jr, jf = SHOP_JOINS["payments->orders"]
+    old = _older_sample(measured(jr, join_value(jf, match_rate=0.01), sampled=True))
+    for rates in (
+        {"match_rate": math.nan, "coverage": math.nan},
+        {"match_rate": None, "coverage": None},
+    ):
+        new = measured(jr, join_value(jf, **rates))
+        assert len(effective([old, new])[("JOIN", jr.identity_key())].all) == 2
+        for cfg in (GraphConfig(), GraphConfig(include_unmeasured=True)):
+            assert build_edges(effective([old, new]), cfg=cfg) == [], (rates, cfg)
+
+
+def test_numberless_measurement_control_older_ok_still_applies_and_coverage_counts() -> None:
+    jr, jf = SHOP_JOINS["payments->orders"]
+    old = _older_sample(measured(jr, join_value(jf, match_rate=0.99), sampled=True))
+    new = measured(jr, join_value(jf, match_rate=math.nan, coverage=math.nan))
+    [edge] = build_edges(effective([old, new]))
+    assert edge.measured and edge.estimated and edge.verdict == "OK" and edge.fact_id == old.id
+    # a newer measurement with a coverage is a measurement: it is picked (unknown match rate)
+    cov = measured(jr, join_value(jf, match_rate=math.nan, coverage=0.5))
+    assert build_edges(effective([old, cov])) == []
+    [cand] = build_edges(effective([old, cov]), cfg=GraphConfig(include_unmeasured=True))
+    assert not cand.measured and cand.verdict is None
+
+
 def test_unmeasured_candidate_only_when_included() -> None:
     jr, _ = SHOP_JOINS["payments->orders"]
     declared = Fact.make(
@@ -56,6 +94,67 @@ def test_unmeasured_candidate_only_when_included() -> None:
     assert build_edges(effective([declared])) == []
     edges = build_edges(effective([declared]), cfg=GraphConfig(include_unmeasured=True))
     assert [e.measured for e in edges] == [False]
+    assert [e.drafted for e in edges] == [False]
+
+
+def test_unmeasured_candidate_marks_unverified_drafts_only() -> None:
+    """S3.3: an unchecked drafted candidate edge says so; a VERIFIED draft or a human does not."""
+    jr, _ = SHOP_JOINS["payments->orders"]
+    cfg = GraphConfig(include_unmeasured=True)
+
+    def edge(prov: Provenance, status: Status) -> bool:
+        f = Fact.make(FactKind.JOIN, jr, {}, prov, status, method="exact", source="x")
+        [e] = build_edges(effective([f]), cfg=cfg)
+        return e.drafted
+
+    assert edge(Provenance.DRAFTED, Status.UNVERIFIED) is True
+    assert edge(Provenance.DRAFTED, Status.VERIFIED) is False
+    assert edge(Provenance.HUMAN, Status.UNVERIFIED) is False
+    assert edge(Provenance.DECLARED, Status.UNVERIFIED) is False
+    measured_edges = build_edges(effective(shop_facts()))
+    assert measured_edges and not any(e.drafted for e in measured_edges)
+
+
+def _drafted(*facts: Fact) -> bool:
+    [e] = build_edges(effective(list(facts)), cfg=GraphConfig(include_unmeasured=True))
+    assert not e.measured
+    return e.drafted
+
+
+def _join_fact(prov: Provenance, status: Status, value: dict | None = None) -> Fact:  # type: ignore[type-arg]
+    jr, _ = SHOP_JOINS["payments->orders"]
+    return Fact.make(
+        FactKind.JOIN, jr, value or {}, prov, status, method="exact", source="x", observed_at=NOW
+    )
+
+
+def test_s3_3_draft_with_unmeasurable_stays_drafted() -> None:
+    """A measurement without numbers does not clear the draft tag (review round)."""
+    draft = _join_fact(Provenance.DRAFTED, Status.UNVERIFIED)
+    unm = _join_fact(Provenance.MEASURED, Status.UNMEASURABLE, {"reason": "type mismatch"})
+    assert _drafted(draft, unm) is True
+
+
+def test_s3_3_draft_with_nan_measurement_stays_drafted() -> None:
+    jr, jf = SHOP_JOINS["payments->orders"]
+    draft = _join_fact(Provenance.DRAFTED, Status.UNVERIFIED)
+    nan = measured(jr, join_value(jf, match_rate=math.nan, coverage=math.nan))
+    assert _drafted(draft, nan) is True
+
+
+def test_s3_3_draft_with_error_stays_drafted() -> None:
+    draft = _join_fact(Provenance.DRAFTED, Status.UNVERIFIED)
+    err = _join_fact(Provenance.MEASURED, Status.ERROR, {"reason": "timeout"})
+    assert _drafted(draft, err) is True
+
+
+def test_s3_3_control_person_or_verified_clears_draft() -> None:
+    draft = _join_fact(Provenance.DRAFTED, Status.UNVERIFIED)
+    unm = _join_fact(Provenance.MEASURED, Status.UNMEASURABLE, {"reason": "type mismatch"})
+    for prov in (Provenance.HUMAN, Provenance.DECLARED, Provenance.CATALOG):
+        assert _drafted(draft, unm, _join_fact(prov, Status.UNVERIFIED)) is False, prov
+    assert _drafted(unm, _join_fact(Provenance.DRAFTED, Status.VERIFIED)) is False
+    assert _drafted(unm) is False  # no draft at all
 
 
 def test_malformed_costs_one_edge_with_sg601() -> None:

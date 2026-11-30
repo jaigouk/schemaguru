@@ -6,7 +6,7 @@ from collections.abc import Callable
 import pytest
 
 from schemaguru.pii import all_detectors, mask_free_text, mask_value, sweep
-from schemaguru.pii.sweep import _RULES
+from schemaguru.pii.sweep import _MAX_PASSES, _RULES, _pass
 
 N = 50_000
 ADVERSARIAL = {
@@ -151,9 +151,14 @@ def test_every_whole_value_detector_is_fast(key: str) -> None:
 
 @pytest.mark.parametrize("key", sorted(ADVERSARIAL))
 def test_mask_and_sweep_are_fast(key: str) -> None:
+    """``sweep`` repeats its pass until the text is stable (S3.10), at most ``_MAX_PASSES``
+    times, so the number of passes depends on content: ``01-1 `` gets a confirming second pass
+    at 50k (a phone at its tail) but not at its 12.5k slice, a 2x step that is not backtracking.
+    Linearity is therefore judged per pass; the pass count is bounded by a constant."""
     text = ADVERSARIAL[key]
     _assert_scales_linearly(mask_value, text, "mask_value")
-    _assert_scales_linearly(sweep, text, "sweep")
+    _assert_scales_linearly(lambda s: _pass(s, []), text, "sweep pass")
+    assert _MAX_PASSES == 3
 
 
 @pytest.mark.parametrize(

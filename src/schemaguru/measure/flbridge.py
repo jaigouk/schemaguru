@@ -34,7 +34,7 @@ from schemaguru.measure.sampling import SEED_MAX
 from schemaguru.model.evidence import Evidence
 from schemaguru.model.refs import ObjectRef
 from schemaguru.pii import ValuePolicy, scrub_tree, sql_template
-from schemaguru.pii.policy import Mode
+from schemaguru.pii.policy import Mode, strictest
 
 CAPABILITIES = (
     "measure",
@@ -250,9 +250,6 @@ def payload_for(req: Request, payloads: Sequence[Any]) -> dict[str, Any] | None:
     return dict(_row(payloads[0]))
 
 
-_RESTRICTION = {"none": 0, "masked": 1, "raw": 2}
-
-
 def _request_tables(req: Request) -> list[ObjectRef]:
     if isinstance(req, KeyOverlapReq):
         return [c.table_ref() for c in (*req.join.left, *req.join.right)]
@@ -271,10 +268,10 @@ def evidence_mode(req: Request | None, sampling: SamplingConfig) -> Mode:
         modes = [sampling.llm_values, *sampling.per_glob.values()]
     else:
         modes = [ValuePolicy.for_table(t, sampling) for t in _request_tables(req)]
-    mode = min(modes, key=lambda m: _RESTRICTION.get(m, 0))
+    mode = strictest(modes)  # an unknown mode or no table at all: "none" (fail closed)
     if mode == "raw" and not sampling.store_raw_samples:
         return "masked"
-    return mode  # type: ignore[return-value]
+    return mode
 
 
 def _plain_param(p: Any) -> Any:
