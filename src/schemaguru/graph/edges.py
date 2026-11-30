@@ -10,7 +10,7 @@ malformed fact costs exactly one edge and reports ``SG601``.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Literal
@@ -40,6 +40,26 @@ _UNUSABLE = frozenset({Status.ERROR, Status.UNMEASURABLE})
 _EMPTY: Mapping[str, Any] = MappingProxyType({})
 
 
+_PERSON = frozenset({Provenance.HUMAN, Provenance.DECLARED, Provenance.CATALOG})
+_REFUTED = frozenset({Status.ERROR, Status.CONTRADICTED})
+
+
+def join_drafted(facts: Iterable[Fact]) -> bool:
+    """A join known only from an unchecked draft (S3.3).
+
+    True when some fact is an unverified draft and no HUMAN/DECLARED/CATALOG fact (not failed or
+    contradicted) and no VERIFIED fact supports the join. A measurement without numbers
+    (UNMEASURABLE, ERROR, NaN) supports nothing, so it never clears the tag.
+    """
+    fs = list(facts)
+    draft = any(f.provenance is Provenance.DRAFTED and f.status is not Status.VERIFIED for f in fs)
+    backed = any(
+        f.status is Status.VERIFIED or (f.provenance in _PERSON and f.status not in _REFUTED)
+        for f in fs
+    )
+    return draft and not backed
+
+
 class MalformedJoin(ValueError):
     """A JOIN fact whose value cannot be read as join numbers."""
 
@@ -59,7 +79,8 @@ class Edge:
     measured: bool = True
     estimated: bool = False
     fact_id: str | None = field(default=None)
-    # an unmeasured candidate whose effective fact is an unchecked draft (rendered "(draft)")
+    # an unmeasured candidate known only from an unchecked draft (rendered "(draft)"): see
+    # :func:`join_drafted`
     drafted: bool = False
     # Precomputed once: search touches these millions of times (canonical strings are dear).
     key: str = field(init=False, repr=False)
@@ -177,13 +198,7 @@ def build_edges(
             estimated = fact.status is Status.ESTIMATED or method_class(fact.method) == "sampled"
             out.append(Edge(join, MappingProxyType(value), verdict, True, estimated, fact.id))
         elif cfg.include_unmeasured:  # declared/drafted/failed: a candidate with no numbers
-            p = eff.primary
-            drafted = (
-                p is not None
-                and p.provenance is Provenance.DRAFTED
-                and p.status is not Status.VERIFIED
-            )
-            out.append(Edge(join, _EMPTY, None, False, False, None, drafted))
+            out.append(Edge(join, _EMPTY, None, False, False, None, join_drafted(eff.all)))
     return out
 
 
