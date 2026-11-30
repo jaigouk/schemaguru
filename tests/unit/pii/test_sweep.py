@@ -180,3 +180,93 @@ def test_s3_6_control_order_id_iban_phone_unchanged() -> None:
     assert sweep("pay to DE89 3704 0044 0532 0130 00") == ("pay to <iban>", 1)
     assert sweep("call +49 30 1234 5678") == ("call <phone>", 1)
     assert sweep("created 2026-11-30, 1,234,567 rows") == ("created 2026-11-30, 1,234,567 rows", 0)
+
+
+# ----- S3.10: masking is a fixed point ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1+2032996 <phone>+2032996",
+        "..+684994370+491512345678922_..",
+        "13240 9..+684994370+491512345678922_94_3972057-",
+    ],
+)
+def test_s3_10_sweep_is_a_fixed_point(text: str) -> None:
+    once, _ = sweep(text)
+    assert sweep(once) == (once, 0), (text, once)
+
+
+def test_s3_10_sweep_fixed_point_property() -> None:
+    """20k random digit/separator strings (fixed seed), some holding a card or an E.164 number:
+    a second sweep changes nothing and reports no hit."""
+    import random
+
+    from schemaguru._util.text import one_line
+
+    r = random.Random(11)
+    alpha = "0123456789" * 4 + " - ./x+@_\n\u2013"
+    for _ in range(20_000):
+        s = "".join(r.choice(alpha) for _ in range(r.randrange(10, 80)))
+        if r.random() < 0.5:
+            s = s.replace("x", CARD, 1)
+        if r.random() < 0.3:
+            s = s.replace("x", "+4915123456789", 1)
+        once, _ = sweep(one_line(s))
+        assert sweep(once) == (once, 0), (s, once)
+
+
+def test_s3_10_control_one_pass_text_counts_hits_once() -> None:
+    assert sweep(f"a@b.co and {CARD}") == ("<email> and <card>", 2)
+    assert sweep("nothing here 12") == ("nothing here 12", 0)
+
+
+# ----- S3.6 (third round): an E.164 run is masked whole as a phone ------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["+1.2.3.4 567890128", "+15.100.100.1 1234", "call +15.100.100.1 1234 now", "+1 10.0.0.1 5550"],
+)
+def test_s3_6_e164_run_with_an_ip_shape_masked_whole(text: str) -> None:
+    import re
+
+    out, n = sweep(text)
+    assert n == 1 and "<phone>" in out and re.search(r"\d", out) is None, (text, out)
+
+
+def test_s3_6_control_whole_e164_number_still_a_phone() -> None:
+    assert sweep("call +4915112345678") == ("call <phone>", 1)
+    assert sweep("call +49 30 1234 5678 now") == ("call <phone> now", 1)
+    assert sweep("+1 555 0100") == ("<phone>", 1)
+    assert sweep("ip 10.0.0.1") == ("ip <ip>", 1)  # an IP without a leading '+' stays an IP
+
+
+def test_s3_10_fixed_point_sweep_stays_fast_at_100k() -> None:
+    """Up to three passes still keep the worst 100k-character inputs well under 1 s."""
+    import random
+    import time
+
+    r = random.Random(1)
+    n = 100_000
+    seps = [" ", "-", ".", "/", "\u2010", "\u2015", "\u00a0", "\u202f", "  ", " - "]
+
+    def rep(unit: str) -> str:
+        return (unit * (n // len(unit) + 1))[:n]
+
+    cases = [
+        "".join(r.choice("0123456789") + r.choice(seps) for _ in range(n // 3))[:n],
+        rep("7 - "),
+        rep("+1 2 "),
+        rep("+1"),
+        rep("4111 "),
+        rep("+1.2.3.4 5 "),
+        rep("030 1234 5678 "),
+        rep("1+2032996 "),
+        "".join(r.choice("0123456789 -./+\u2013 x@\n") for _ in range(n)),
+    ]
+    for case in cases:
+        t0 = time.perf_counter()
+        sweep(case)
+        assert time.perf_counter() - t0 < 1.0, case[:20]

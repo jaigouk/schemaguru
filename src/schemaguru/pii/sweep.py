@@ -176,13 +176,11 @@ def _card_ok(run: str) -> bool:
     """Whether some window of whole digit groups, 13-19 digits, passes Luhn (not one repeated
     digit). The whole run is then masked as ``<card>``: recall over precision, a number
     list holding a Luhn-valid window is over-masked by design (S3.6 revised). A whole E.164
-    number is left to the phone rule, which masks all of it.
+    run never gets here: :func:`_e164_run` masked it as ``<phone>`` first.
 
     The digits are stripped once; Luhn sums come from prefix sums per position parity, so each
     window costs O(1) and a run costs O(groups * 19).
     """
-    if run.startswith("+") and d.E164_RE.fullmatch(run) and d.phone_ok(run):
-        return False
     groups = [m.group() for m in _DIGIT_GROUP.finditer(run)]
     digits = "".join(groups)
     starts = [0]
@@ -215,6 +213,13 @@ def _card_ok(run: str) -> bool:
     return False
 
 
+def _e164_run(run: str) -> bool:
+    """A digit run that is one whole E.164 number: the card rule's phone exemption. The whole run
+    becomes ``<phone>`` here, so a later rule cannot mask only part of it (an IP-shaped
+    ``+1.2.3.4 567890128`` left ``+<ip> 567890128``)."""
+    return run.startswith("+") and d.E164_RE.fullmatch(run) is not None and d.phone_ok(run)
+
+
 _RULES: tuple[_Rule, ...] = (
     ("secret", _b(d.JWT_RE.pattern), d.jwt_ok, _tok("<secret>")),
     ("secret", _KV_PASSWORD, _password_ok, _kv_sub_for(_KV_PASSWORD)),
@@ -225,6 +230,7 @@ _RULES: tuple[_Rule, ...] = (
     ("email", re.compile(d.EMAIL_RE.pattern), lambda _m: True, _tok("<email>")),
     ("uuid", _b(d.UUID_RE.pattern), lambda _m: True, _tok("<uuid>")),
     ("iban", _b(d.IBAN_RE.pattern), _iban_ok, _iban_sub),
+    ("phone", _DIGIT_RUN, _e164_run, _tok("<phone>")),
     ("card", _DIGIT_RUN, _card_ok, _tok("<card>")),
     ("ip", re.compile(rf"(?<![\w.]){d.IPV4_RE.pattern}(?![\w]|\.\d)"), d.ipv4_ok, _tok("<ip>")),
     ("ip", re.compile(rf"(?<![\w:]){d.IPV6_RE.pattern}(?![\w:])"), d.ipv6_ok, _tok("<ip>")),
@@ -244,10 +250,28 @@ _RULES: tuple[_Rule, ...] = (
 )
 
 
+_MAX_PASSES = 3
+
+
 def sweep_detail(payload: str) -> tuple[str, list[str]]:
-    """Return the masked text and the category of every hit, in rule order."""
+    """Return the masked text and the category of every hit, in rule order.
+
+    Rules run again until the text is stable (at most :data:`_MAX_PASSES` passes), so masking
+    is a fixed point: a placeholder can expose a new boundary (``+<phone>+4915...``) that a
+    second sweep would otherwise mask (S3.10).
+    """
     hits: list[str] = []
     text = payload
+    for _ in range(_MAX_PASSES):
+        before = text
+        text = _pass(text, hits)
+        if text == before:
+            break
+    return text, hits
+
+
+def _pass(text: str, hits: list[str]) -> str:
+    """One pass of every rule over ``text``; each hit's category is appended to ``hits``."""
     for category, rx, ok, token in _RULES:
 
         def repl(
@@ -262,13 +286,14 @@ def sweep_detail(payload: str) -> tuple[str, list[str]]:
             return token(m.group(0))
 
         text = rx.sub(repl, text)
-    return text, hits
+    return text
 
 
 def sweep(payload: str) -> tuple[str, int]:
     """Mask every detector hit inside ``payload``; return ``(masked_text, hit_count)``.
 
-    Idempotent: a masked token matches no rule, so sweeping twice reports zero hits.
+    Idempotent: the result is a fixed point (see :func:`sweep_detail`), so sweeping twice
+    reports zero hits.
     """
     text, hits = sweep_detail(payload)
     return text, len(hits)
