@@ -52,6 +52,7 @@ from schemaguru.model.lineage import (
     table_lineage_value,
 )
 from schemaguru.model.refs import ObjectRef
+from schemaguru.overlays.loader import _read_regular
 from schemaguru.store.names import resolve_relation_names
 from schemaguru.store.protocol import Store
 
@@ -60,6 +61,7 @@ _TARGETS = ("model", "seed", "snapshot")
 DBT_LINEAGE_STATE = "dbt_lineage_facts"
 _REF = re.compile(r"""(?:ref|source)\(\s*(['"])(.+?)\1(?:\s*,\s*(['"])(.+?)\3)?\s*\)""")
 SOURCE = "dbt:manifest"
+MAX_MANIFEST_BYTES = 512 * 1024 * 1024  # [call] larger manifests are refused unread (SG209)
 
 
 def _list(x: Any) -> list[Any]:
@@ -88,6 +90,7 @@ class _Importer:
                     self.nodes[str(uid)] = node
         self.facts: list[Fact] = []
         self._tables: dict[str, ObjectRef | None] = {}
+        self._columns: dict[ObjectRef, list[str]] = {}
 
     def table_of(self, uid: str) -> ObjectRef | None:
         if uid in self._tables:
@@ -109,7 +112,11 @@ class _Importer:
         return found
 
     def column_of(self, table: ObjectRef, name: str) -> ObjectRef | None:
-        names = [c.ref.column for c in self.store.columns(table) if c.ref.column]
+        names = self._columns.get(table)
+        if names is None:  # one store read per table, not per manifest entry
+            names = self._columns[table] = [
+                c.ref.column for c in self.store.columns(table) if c.ref.column
+            ]
         hit = [n for n in names if n == name] or [n for n in names if n.lower() == name.lower()]
         if len(hit) != 1:
             return None
@@ -407,8 +414,14 @@ def _import(
     sha256 of each lineage target's ``compiled_code``."""
     path = Path(manifest_path)
     try:
-        manifest = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
+        size, data = _read_regular(path, MAX_MANIFEST_BYTES)  # over the cap by fstat: unread
+        size = max(size, len(data))  # cap + 1 read: growth since the fstat is caught
+        if size > MAX_MANIFEST_BYTES:
+            msg = f"dbt manifest is {size} bytes, over the {MAX_MANIFEST_BYTES}-byte cap"
+            bag.add(Diagnostic("SG209", Severity.ERROR, msg, str(path)))
+            return [], False, {}
+        manifest = json.loads(data.decode("utf-8"))
+    except (OSError, ValueError, RecursionError) as e:
         bag.add(Diagnostic("SG209", Severity.ERROR, f"cannot read dbt manifest: {e}", str(path)))
         return [], False, {}
     if not isinstance(manifest, dict):

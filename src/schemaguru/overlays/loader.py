@@ -7,9 +7,12 @@ offending entry is skipped. An empty YAML key (``key:``) is the same as an absen
 from __future__ import annotations
 
 import difflib
+import fnmatch
+import os
+import re
+import stat
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timezone
-from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +35,73 @@ from schemaguru.overlays.schema import WaypointSpec
 from schemaguru.store.protocol import Store
 
 _MAX_BYTES = 8 * 1024 * 1024
+# [call] what YAML aliases may add beyond what the file spells out, as scalar text (characters)
+# and as nodes: a column block shared over 500 tables is far below both; a 100 MB text bomb is
+# over the first, billion laughs over both.
+_MAX_ALIAS_TEXT = 8 * 1024 * 1024
+_MAX_ALIAS_NODES = 1 << 18
+_CYCLE = 1 << 62  # a recursive alias expands without bound
+# [call] distinct glob waiver patterns per file; each costs one scan of the stored subjects, so
+# further ones are skipped (SG208). Exact subjects are a set lookup and are not counted.
+_MAX_GLOB_WAIVERS = 1000
+_GLOB_CHARS = re.compile(r"[*?\[]")
+
+
+def _read_regular(path: Path, cap: int) -> tuple[int, bytes]:
+    """``(size, data)`` of a regular file: at most ``cap + 1`` bytes, nothing when ``fstat``
+    already says it is over ``cap``. The type is checked on the open descriptor (opened
+    non-blocking), so a FIFO or device swapped in after any path check is refused, never read."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags), "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):  # a FIFO or device would block the read
+            raise OSError("not a regular file")
+        return st.st_size, (b"" if st.st_size > cap else f.read(cap + 1))
+
+
+def _alias_excess(root: yaml.Node) -> tuple[int, int]:
+    """``(text, nodes)`` the walk would read beyond what the file writes: each distinct node is
+    counted once as written and once per use as expanded. Memoised, so a billion-laughs graph
+    costs its composed size."""
+    memo: dict[int, tuple[int, int]] = {}
+    written_text = written_nodes = 0
+
+    def weight(node: yaml.Node) -> tuple[int, int]:
+        nonlocal written_text, written_nodes
+        key = id(node)
+        if key in memo:
+            return memo[key]
+        memo[key] = (_CYCLE, _CYCLE)  # met again while in progress: a cycle
+        text, nodes = (len(node.value), 1) if isinstance(node, yaml.ScalarNode) else (0, 1)
+        written_text += text
+        written_nodes += 1
+        if not isinstance(node, yaml.ScalarNode):
+            kids: list[yaml.Node] = (
+                [n for pair in node.value for n in pair]
+                if isinstance(node, yaml.MappingNode)
+                else list(node.value)
+            )
+            for k in kids:
+                kt, kn = weight(k)
+                text, nodes = text + kt, nodes + kn
+        memo[key] = (text, nodes)
+        return text, nodes
+
+    text, nodes = weight(root)
+    return text - written_text, nodes - written_nodes
+
+
+def _alias_refusal(root: yaml.Node) -> str | None:
+    """Why the file's aliases expand past a cap (SG216), or None."""
+    text, nodes = _alias_excess(root)
+    by = "YAML aliases expand the file by"
+    if text >= _CYCLE or nodes >= _CYCLE:
+        return f"{by} an unbounded amount (a recursive alias)"
+    if text > _MAX_ALIAS_TEXT:
+        return f"{by} {text} characters, over the {_MAX_ALIAS_TEXT}-character cap"
+    if nodes > _MAX_ALIAS_NODES:
+        return f"{by} {nodes} nodes, over the {_MAX_ALIAS_NODES}-node cap"
+    return None
 
 
 def _is_null(node: yaml.Node) -> bool:
@@ -54,7 +124,9 @@ class _FileLoader:
         self.waivers: list[Waiver] = []
         self._ctor = yaml.SafeLoader("")
         self._subjects: set[str] | None = None
+        self._globs: dict[str, bool] = {}  # glob subject -> matches a stored subject
         self._lineage: list[tuple[Fact, yaml.Node]] = []
+        self._columns: dict[ObjectRef, dict[str, list[str]]] = {}
 
     # ----- diagnostics ----------------------------------------------------------------------
 
@@ -199,14 +271,20 @@ class _FileLoader:
         return ref
 
     def column(self, table: ObjectRef, name: str, node: yaml.Node) -> ObjectRef | None:
-        names = [c.ref.column for c in self.store.columns(table) if c.ref.column is not None]
+        cols = self._columns.get(table)
+        if cols is None:  # one store read per table per file, not one per column entry
+            by_lower: dict[str, list[str]] = {}
+            for c in self.store.columns(table):
+                if c.ref.column is not None:
+                    by_lower.setdefault(c.ref.column.lower(), []).append(c.ref.column)
+            cols = self._columns[table] = by_lower
 
         def make(n: str) -> ObjectRef:
             return ObjectRef(table.catalog, table.schema, table.table, n)
 
-        if name in names:
+        ci = cols.get(name.lower(), [])
+        if name in ci:
             return make(name)
-        ci = [n for n in names if n.lower() == name.lower()]
         if len(ci) == 1:
             return make(ci[0])
         self._fail(f"{table.canonical()}.{name}", [make(n) for n in ci], node, "column")
@@ -731,11 +809,28 @@ class _FileLoader:
                 hint='e.g. fact: "VALUES shop.orders.status"',
             )
             return
-        if not any(fnmatchcase(s, subject.strip()) for s in self.stored_subjects()):
+        subject = subject.strip()
+        if not _GLOB_CHARS.search(subject):
+            hit = subject in self.stored_subjects()
+        elif subject in self._globs:
+            hit = self._globs[subject]
+        elif len(self._globs) >= _MAX_GLOB_WAIVERS:
+            self.diag(
+                "SG208",
+                f"waiver for {pattern!r}: too many distinct glob waivers in this file (over "
+                f"{_MAX_GLOB_WAIVERS}); it is ignored",
+                m["fact"],
+                hint="list exact subjects, or merge globs into fewer, wider ones",
+            )
+            return
+        else:  # compiled once per distinct glob; same semantics as fnmatch.fnmatchcase
+            match = re.compile(fnmatch.translate(subject)).match
+            hit = self._globs[subject] = any(match(s) for s in self.stored_subjects())
+        if not hit:
             self.diag(
                 "SG203",
                 f"waiver for {pattern!r}: no table, column, join or fact in the store matches "
-                f"{subject.strip()!r}; the waiver can never apply",
+                f"{subject!r}; the waiver can never apply",
                 m["fact"],
                 severity=Severity.WARNING,
             )
@@ -841,11 +936,12 @@ def load_overlays(
     for path in _expand(paths):
         fl = _FileLoader(str(path), store, bag, now)
         try:
-            if path.stat().st_size > _MAX_BYTES:
+            size, data = _read_regular(path, _MAX_BYTES)
+            if max(size, len(data)) > _MAX_BYTES:  # cap + 1 read: growth since fstat is caught
                 bag.add(Diagnostic("SG208", Severity.ERROR, "overlay file too large", str(path)))
                 bag.failed_files.add(str(path))
                 continue
-            text = path.read_text(encoding="utf-8")
+            text = data.decode("utf-8")
         except (OSError, UnicodeDecodeError) as e:
             bag.add(Diagnostic("SG208", Severity.ERROR, f"cannot read overlay: {e}", str(path)))
             bag.failed_files.add(str(path))
@@ -865,7 +961,20 @@ def load_overlays(
         if root is None:
             continue
         try:
-            fl.run(root)
+            refusal = _alias_refusal(root)
+            if refusal is not None:
+                bag.add(
+                    Diagnostic(
+                        "SG216",
+                        Severity.ERROR,
+                        refusal,
+                        str(path),
+                        "write the repeated content out, or reuse an anchor fewer times",
+                    )
+                )
+                fl.aborted = True
+            else:
+                fl.run(root)
         except RecursionError:
             bag.add(Diagnostic("SG208", Severity.ERROR, "overlay nested too deeply", str(path)))
             fl.aborted = True

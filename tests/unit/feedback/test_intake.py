@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from schemaguru.feedback import report_error
-from schemaguru.feedback.classifiers import FeedbackRecord
+from schemaguru.feedback.classifiers import (
+    _MAX_ERROR,
+    _MAX_SQL,
+    BUILTIN_CLASSIFIERS,
+    FeedbackRecord,
+    classify_all,
+)
 from schemaguru.model import ObjectRef
 from schemaguru.store.sqlite import SQLiteStore
 
@@ -89,3 +96,49 @@ def test_intake_refuses_non_identifier_column_from_custom_classifier(shop_store:
 
     assert report_error(shop_store, "SELECT 1", "x", classifiers=[Evil()]) == 0
     assert shop_store.feedback_summary() == []
+
+
+# ----- S4.3: input length is cut before any classifier (security wave 2) ---------------------
+
+_TEN_MB = 10 * 1024 * 1024
+
+
+class _Spy:
+    def __init__(self) -> None:
+        self.seen: list[tuple[int, int]] = []
+
+    def classify(self, sql: str, error: str, dialect: str | None) -> list[FeedbackRecord]:
+        self.seen.append((len(sql), len(error)))
+        return []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "e" * _TEN_MB,
+        "argument types: " * (_TEN_MB // 16),
+        ("Column a in " + "b " * 40) * (_TEN_MB // 92),
+        ('column "' + "a" * 60 + '" of relation ') * (_TEN_MB // 80),
+    ],
+    ids=["plain", "argument-types", "ambiguous", "column-of-relation"],
+)
+def test_ten_megabyte_inputs_are_cut_before_classifying(shop_store: Any, error: str) -> None:
+    spy = _Spy()
+    sql = "SELECT " + "x, " * (_TEN_MB // 3)
+    # the spy alone is fast either way: without the cut this fails here, before any slow regex
+    assert classify_all(sql, error, "postgres", (spy,)) == []
+    assert spy.seen == [(_MAX_SQL, _MAX_ERROR)]
+    t = time.perf_counter()
+    assert report_error(shop_store, sql, error) == 0
+    assert classify_all(sql, error, "postgres", BUILTIN_CLASSIFIERS) == []
+    assert time.perf_counter() - t < 2
+
+
+def test_a_real_error_ahead_of_ten_megabytes_is_still_classified(shop_store: Any) -> None:
+    sql = "SELECT * FROM orders WHERE created_at = 'x'"
+    pos = sql.index("created_at") + 1
+    err = f"No matching signature for operator = for argument types: INT64, STRING at [1:{pos}]"
+    t = time.perf_counter()
+    written = report_error(shop_store, sql + " " * _TEN_MB, err + "\n" + "e" * _TEN_MB)
+    assert time.perf_counter() - t < 2
+    assert written == 1
