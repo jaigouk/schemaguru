@@ -45,8 +45,9 @@ input; masked mode):
 Tables with at most 5 columns are batched, up to 8 per call; larger tables get one call each.
 In `masked` mode a final shape sweep runs over every string of the payload before it leaves, and
 every hit is counted in `report.pii_sweep_hits`. The prompt lives in
-[`draft/prompts/table_v1.md`](https://github.com/rupakc/schemaguru/blob/main/src/schemaguru/draft/prompts/table_v1.md);
-its hash is recorded on every drafted fact (`value["prompt_hash"]`).
+[`draft/prompts/table_v2.md`](https://github.com/rupakc/schemaguru/blob/main/src/schemaguru/draft/prompts/table_v2.md);
+its hash is recorded on every drafted fact (`value["prompt_hash"]`). `table_v1.md` stays for
+reproducing old drafts.
 
 ## What comes back
 
