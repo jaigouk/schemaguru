@@ -501,7 +501,7 @@ def test_s3_6_card_next_to_a_number_masked_end_to_end(
     )
     texts = [*_glossary_texts(g), _describe(g, "shop.orders")]
     for text in texts:
-        assert "ref 12 <card>" in text, text
+        assert "ref <card>" in text, text  # the whole digit run (S3.6 revised)
         assert "4111" not in text, text
 
 

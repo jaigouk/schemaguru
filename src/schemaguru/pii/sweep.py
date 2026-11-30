@@ -163,46 +163,56 @@ def _iban_sub(text: str) -> str:
     return "<iban>" + text[len(text[:end].rstrip()) :]
 
 
-# A run of digit groups split by single spaces or dashes (linear: each group is unambiguous).
-_DIGIT_RUN = _b(r"\d+(?:[ \-]\d+)*")
+# A run of digit groups. Separators: space, '-', '.', '/', Unicode dashes, NBSP, narrow NBSP,
+# two spaces, ' - '. The boundary is "not a digit", so a card glued to a word (``x4111...``,
+# ``ref-4111 ...``, ``...1111@x``) is found. Linear: a separator is never a digit. A leading
+# ``+`` is taken where the phone rule would see it, so an E.164 number stays a ``<phone>``.
+_CARD_SEP = r"(?: - |  ?|[-./\u2010-\u2015\u00a0\u202f])"
+_DIGIT_RUN = re.compile(rf"(?:(?<![\w+])\+)?(?<!\d)\d+(?:{_CARD_SEP}\d+)*(?!\d)")
 _DIGIT_GROUP = re.compile(r"\d+")
 
 
-def _card_spans(run: str) -> list[tuple[int, int]]:
-    """Card windows of a digit run: whole groups, 13-19 digits, Luhn-valid (``d.card_ok``).
-
-    A run may hold other numbers next to a card (``qty 12 4111 ...``, or a line break joined
-    by ``one_line``), so the whole run rarely validates: it is trimmed to its valid windows on
-    group boundaries, like ``_iban_prefix`` trims an IBAN. Overlapping windows are merged, not
-    ranked: padding that makes a longer window validate by chance (``1 1 1 ... 4111``) would
-    otherwise leave most of the card shown.
-    """
-    groups = [(m.start(), m.end()) for m in _DIGIT_GROUP.finditer(run)]
-    merged: list[list[int]] = []  # [first group, last group], in order
-    for i in range(len(groups)):
-        n = 0
-        for j in range(i, len(groups)):
-            n += groups[j][1] - groups[j][0]
-            if n > 19:
-                break
-            if n >= 13 and d.card_ok(run[groups[i][0] : groups[j][1]]):
-                if merged and i <= merged[-1][1]:
-                    merged[-1][1] = max(merged[-1][1], j)
-                else:
-                    merged.append([i, j])
-    return [(groups[i][0], groups[j][1]) for i, j in merged]
-
-
 def _card_ok(run: str) -> bool:
-    return bool(_card_spans(run))
+    """Whether some window of whole digit groups, 13-19 digits, passes Luhn (not one repeated
+    digit). The whole run is then masked as ``<card>``: recall over precision, a number
+    list holding a Luhn-valid window is over-masked by design (S3.6 revised). A whole E.164
+    number is left to the phone rule, which masks all of it.
 
-
-def _card_sub(run: str) -> str:
-    out, pos = [], 0
-    for a, b in _card_spans(run):
-        out += [run[pos:a], "<card>"]
-        pos = b
-    return "".join(out) + run[pos:]
+    The digits are stripped once; Luhn sums come from prefix sums per position parity, so each
+    window costs O(1) and a run costs O(groups * 19).
+    """
+    if run.startswith("+") and d.E164_RE.fullmatch(run) and d.phone_ok(run):
+        return False
+    groups = [m.group() for m in _DIGIT_GROUP.finditer(run)]
+    digits = "".join(groups)
+    starts = [0]
+    for g in groups:
+        starts.append(starts[-1] + len(g))
+    # plain[p][k] / dbl[p][k]: sum over positions m < k with m % 2 == p of the digit / of its
+    # Luhn double; same[k]: start of the stretch of equal digits that holds position k
+    plain = ([0], [0])
+    dbl = ([0], [0])
+    same: list[int] = []
+    for k, ch in enumerate(digits):
+        v = int(ch)
+        for p in (0, 1):
+            on = k % 2 == p
+            plain[p].append(plain[p][-1] + (v if on else 0))
+            dbl[p].append(dbl[p][-1] + ((2 * v - 9 if v > 4 else 2 * v) if on else 0))
+        same.append(same[-1] if k and digits[k - 1] == ch else k)
+    for i in range(len(groups)):
+        a = starts[i]
+        for j in range(i + 1, len(starts)):
+            b = starts[j]
+            if b - a > 19:
+                break
+            if b - a < 13 or same[b - 1] <= a:
+                continue
+            last = (b - 1) % 2  # the rightmost digit is never doubled
+            total = plain[last][b] - plain[last][a] + dbl[1 - last][b] - dbl[1 - last][a]
+            if total % 10 == 0:
+                return True
+    return False
 
 
 _RULES: tuple[_Rule, ...] = (
@@ -215,7 +225,7 @@ _RULES: tuple[_Rule, ...] = (
     ("email", re.compile(d.EMAIL_RE.pattern), lambda _m: True, _tok("<email>")),
     ("uuid", _b(d.UUID_RE.pattern), lambda _m: True, _tok("<uuid>")),
     ("iban", _b(d.IBAN_RE.pattern), _iban_ok, _iban_sub),
-    ("card", _DIGIT_RUN, _card_ok, _card_sub),
+    ("card", _DIGIT_RUN, _card_ok, _tok("<card>")),
     ("ip", re.compile(rf"(?<![\w.]){d.IPV4_RE.pattern}(?![\w]|\.\d)"), d.ipv4_ok, _tok("<ip>")),
     ("ip", re.compile(rf"(?<![\w:]){d.IPV6_RE.pattern}(?![\w:])"), d.ipv6_ok, _tok("<ip>")),
     ("hex", _b(d.HEX_RE.pattern), d.hex_ok, lambda m: f"<hex{len(m)}>"),
