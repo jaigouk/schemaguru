@@ -30,7 +30,6 @@ from typing import Any, cast
 
 from schemaguru._util.hashing import canonical_json
 from schemaguru._util.redact import scrub_text
-from schemaguru._util.text import one_line
 from schemaguru.agent.tools import ToolHost, check_spec, tool_definitions
 from schemaguru.errors import (
     STORE_MISCONFIGURED,
@@ -43,7 +42,7 @@ from schemaguru.errors import (
 from schemaguru.measure import flbridge
 from schemaguru.model.detail import DetailLevel
 from schemaguru.model.evidence import Evidence
-from schemaguru.model.facts import Fact, Status
+from schemaguru.model.facts import Fact, Provenance, Status
 from schemaguru.model.refs import ObjectRef
 from schemaguru.overlays.schema import GLOBAL_SUBJECT
 from schemaguru.pii import ValuePolicy, mask_free_text
@@ -55,6 +54,7 @@ from schemaguru.render.table_block import (
     outbound,
     predicate_text,
     render_path,
+    untrusted_text,
 )
 from schemaguru.render.view import ViewRenderer
 
@@ -164,9 +164,10 @@ def _json_safe(obj: Any) -> Any:
     return json.loads(canonical_json(obj))
 
 
-def _free(text: str, mode: str) -> str:
-    """Free text on one line (it cannot forge result lines), masked unless values are raw."""
-    text = one_line(text)
+def _free(text: str, mode: str, *, human: bool = False) -> str:
+    """Free text on one line (it cannot forge result lines), masked unless values are raw; the
+    hazard marker ``⚠`` only in text a person wrote (``human``)."""
+    text = untrusted_text(text, human=human)
     return text if mode == "raw" else mask_free_text(text)[0]
 
 
@@ -386,11 +387,14 @@ def _explain_term(guru: ToolHost, args: dict[str, Any]) -> dict[str, Any]:
     entries: list[dict[str, Any]] = []
     for f, name, maps in found:
         definition = f.value.get("definition")
+        human = f.provenance is Provenance.HUMAN
         entries.append(
             {
-                "term": _free(name, mode),
+                "term": _free(name, mode, human=human),
                 "kind": f.kind.name,
-                "definition": None if not isinstance(definition, str) else _free(definition, mode),
+                "definition": (
+                    _free(definition, mode, human=human) if isinstance(definition, str) else None
+                ),
                 "maps_to": [t.canonical() for t in maps],
                 "provenance": f.provenance.value,
             }

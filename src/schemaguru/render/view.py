@@ -15,9 +15,9 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import partial
 
 from schemaguru._util.hashing import stable_hash
-from schemaguru._util.text import one_line
 from schemaguru._util.timeutil import require_aware
 from schemaguru._util.tokens import CharTokenCounter, TokenCounter
 from schemaguru.config import Config
@@ -31,7 +31,7 @@ from schemaguru.model.joins import JoinRef
 from schemaguru.model.refs import ObjectRef
 from schemaguru.overlays.schema import GLOBAL_SUBJECT
 from schemaguru.pii.mask import mask_free_text
-from schemaguru.pii.policy import ValuePolicy
+from schemaguru.pii.policy import _RESTRICTION, ValuePolicy
 from schemaguru.render import formats
 from schemaguru.render.fragments import render_join_snippet
 from schemaguru.render.knowledge import TableKnowledge, collect
@@ -46,6 +46,7 @@ from schemaguru.render.table_block import (
     render_path,
     severity,
     tag,
+    untrusted_text,
 )
 from schemaguru.store.protocol import Store
 
@@ -237,7 +238,9 @@ class ViewRenderer:
             lines = ["Global pitfalls:"]
             for f in items:
                 sev = " (critical)" if severity(f) == "critical" else ""
-                lines.append(f"  {WARN} Pitfall{sev}: {pitfall_text(f, self._free_global)}")
+                human = f.provenance is Provenance.HUMAN
+                text = pitfall_text(f, partial(self._free_global, human=human))
+                lines.append(f"  {WARN} Pitfall{sev}: {text}")
             out.append(ViewBlock(True, "\n".join(lines), "global_pitfalls", "Global pitfalls"))
         never = self.store.facts_for(None, ["NEVER_QUERY"])
         if never:
@@ -248,7 +251,11 @@ class ViewRenderer:
                 if p is None or not isinstance(p.subject, ObjectRef):
                     continue
                 table = p.subject.table_ref()
-                reason = self._free(str(p.value.get("reason") or "no reason given"), table)
+                reason = self._free(
+                    str(p.value.get("reason") or "no reason given"),
+                    table,
+                    human=p.provenance is Provenance.HUMAN,
+                )
                 self._global_masked += self._last_hits
                 lines.append(f"  {WARN} {qname(p.subject.table_ref())} — {reason}{tag(p)}")
             if len(lines) > 1:
@@ -256,24 +263,37 @@ class ViewRenderer:
         self._globals = out
         return out
 
-    def _mode(self, table: ObjectRef | None = None) -> str:
-        """The value policy of ``table``, or the default for text not tied to one table."""
+    def _mode(self, table: ObjectRef | Sequence[ObjectRef] | None = None) -> str:
+        """The value policy of ``table``, or the default for text not tied to one table. Text
+        tied to several tables (a glossary entry's ``maps_to``) takes the strictest of their
+        modes and the default, as ``explain_term`` does (S3.8)."""
+        sampling = self.cfg.sampling
         if table is None:
-            return str(self.cfg.sampling.llm_values)
-        return str(ValuePolicy.for_table(table, self.cfg.sampling))
+            return str(sampling.llm_values)
+        if isinstance(table, ObjectRef):
+            return str(ValuePolicy.for_table(table, sampling))
+        modes = [sampling.llm_values, *(ValuePolicy.for_table(t, sampling) for t in table)]
+        return min(modes, key=lambda m: _RESTRICTION.get(m, 0))
 
-    def _free(self, text: str, table: ObjectRef | None = None) -> str:
+    def _free(
+        self,
+        text: str,
+        table: ObjectRef | Sequence[ObjectRef] | None = None,
+        *,
+        human: bool = False,
+    ) -> str:
         """Free text masked under the policy (shapes and embedded names, never identifiers);
-        always one line, so a glossary definition cannot forge view lines (LLM01)."""
+        always one line, so a glossary definition cannot forge view lines (LLM01); the hazard
+        marker only in text a person wrote (``human``)."""
         self._last_hits = 0
-        text = one_line(text)
+        text = untrusted_text(text, human=human)
         if self._mode(table) == "raw":
             return text
         masked, self._last_hits = mask_free_text(text)
         return masked
 
-    def _free_global(self, text: str) -> str:
-        out = self._free(text)
+    def _free_global(self, text: str, *, human: bool = False) -> str:
+        out = self._free(text, human=human)
         self._global_masked += self._last_hits
         return out
 
@@ -322,9 +342,10 @@ class ViewRenderer:
             term = f.value.get("term") or f.value.get("name")
             kind = "metric " if f.kind.name == "METRIC" else ""
             targets = ", ".join(qname(r) for r in maps)
-            term_t = self._free(str(term))
+            human = f.provenance is Provenance.HUMAN
+            term_t = self._free(str(term), maps, human=human)
             hits = self._last_hits
-            definition = self._free(str(f.value.get("definition")))
+            definition = self._free(str(f.value.get("definition")), maps, human=human)
             self._gloss_masked += hits + self._last_hits
             out.append(f"  {kind}{term_t}: {definition} [tables: {targets}]{tag(f)}")
         return out

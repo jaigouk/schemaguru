@@ -23,6 +23,7 @@ from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any
 
 from schemaguru._util.text import escape_controls, one_line
+from schemaguru.graph.edges import join_drafted
 from schemaguru.graph.search import Path
 from schemaguru.knowledge.columns import LITE_MAX_COLUMNS, lite_columns
 from schemaguru.knowledge.resolve import Effective
@@ -386,6 +387,34 @@ def pick_measured(eff: Effective | None, *, allow_sampled: bool = True) -> Fact 
     return sampled[0] if sampled and allow_sampled else None
 
 
+def _finite(x: object) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _join_measured(eff: Effective) -> Fact | None:
+    """``pick_measured`` for a join, but a measurement without numbers (NaN, inf or missing
+    rates) is no measurement: the join is shown as unmeasured, as the graph treats it."""
+    m = pick_measured(eff)
+    if m is None or not (_finite(m.value.get("match_rate")) or _finite(m.value.get("coverage"))):
+        return None
+    return m
+
+
+def _join_label(eff: Effective) -> Fact | None:
+    """The fact an unmeasured join is labelled by: its unchecked draft when only a draft
+    supports it (:func:`~schemaguru.graph.edges.join_drafted`), else the primary."""
+    if join_drafted(eff.all):
+        drafts = [f for f in eff.all if is_draft(f) and f.status is not _S.ERROR]
+        if drafts:
+            return drafts[0]
+    return eff.primary
+
+
+def _join_tag(eff: Effective) -> str:
+    """``(draft)`` on a join known only from an unchecked draft, whatever else failed (S3.3)."""
+    return " (draft)" if join_drafted(eff.all) else ""
+
+
 def _unmeasurable(eff: Effective | None) -> Fact | None:
     if eff is None:
         return None
@@ -412,6 +441,13 @@ def _wrap(pred: str) -> str:
 
 def severity(f: Fact) -> str:
     return "critical" if f.value.get("severity") == "critical" else "warn"
+
+
+def untrusted_text(text: str, *, human: bool = False) -> str:
+    """Free text on one line; the view's hazard marker ``⚠`` is SchemaGuru's own, so in text a
+    person did not write (warehouse comments, declared and drafted text) it becomes ``(!)``."""
+    text = one_line(text)
+    return text if human else text.replace(WARN, "(!)")
 
 
 def pitfall_text(f: Fact, free: Callable[[str], str] | None = None) -> str:
@@ -540,10 +576,11 @@ class _Analyser:
         }
 
     # -- helpers
-    def free(self, text: str) -> str:
+    def free(self, text: str, *, human: bool = False) -> str:
         """Free text (descriptions, pitfalls, reasons, notes) masked unless values are raw; always
-        one line, so warehouse comments or drafted text cannot forge view structure (LLM01)."""
-        text = one_line(text)
+        one line, so warehouse comments or drafted text cannot forge view structure (LLM01).
+        Unless a person wrote it (``human``), the view's hazard marker becomes ``(!)``."""
+        text = untrusted_text(text, human=human)
         if self.mode == "raw":
             return text
         masked, hits = mask_free_text(text)
@@ -619,14 +656,16 @@ class _Analyser:
                     f"description {'draft ' if is_draft(p) else ''}failed: {self.reason(p)}{tag(p)}"
                 )
             elif isinstance(text, str) and text.strip():
-                a.description = self.free(text.strip()) + tag(p)
+                human = p.provenance is _P.HUMAN
+                a.description = self.free(text.strip(), human=human) + tag(p)
                 self.used.append(p)
         if a.description is None and k.table is not None and k.table.comment:
             a.description = self.free(k.table.comment.strip())
         nq = k.get("NEVER_QUERY")
         if nq is not None and nq.primary is not None and nq.primary.status is not _S.ERROR:
             a.never_query = self.free(
-                str(nq.primary.value.get("reason") or "no reason given")
+                str(nq.primary.value.get("reason") or "no reason given"),
+                human=nq.primary.provenance is _P.HUMAN,
             ) + tag(nq.primary)
             self.used.append(nq.primary)
         pf = k.get("PITFALL")
@@ -636,15 +675,18 @@ class _Analyser:
             items.sort(
                 key=lambda f: (f.value.get("severity") != "critical", str(f.value.get("rule")))
             )
+            human = prov is _P.HUMAN
             for f in items:
-                a.pitfalls.append((severity(f), pitfall_text(f, self.free)))
+                text = pitfall_text(f, lambda t: self.free(t, human=human))
+                a.pitfalls.append((severity(f), text))
                 self.used.append(f)
         uc = k.get("USE_CASES")
         if uc is not None and uc.primary is not None and uc.primary.status is not _S.ERROR:
             qs = uc.primary.value.get("questions")
             if isinstance(qs, list) and qs:
                 label = "Answers (draft)" if is_draft(uc.primary) else "Answers"
-                a.answers = f"{label}: " + "; ".join(self.free(str(q)) for q in qs)
+                human = uc.primary.provenance is _P.HUMAN
+                a.answers = f"{label}: " + "; ".join(self.free(str(q), human=human) for q in qs)
                 self.used.append(uc.primary)
 
     def soft_delete(self) -> None:
@@ -843,10 +885,10 @@ class _Analyser:
             if outgoing:
                 self.outgoing(eff, join)
             if join.right[0].table_ref() == k.ref and len(join.right) == 1:
-                m = pick_measured(eff)
+                m = _join_measured(eff)
                 rate = None if m is None else m.value.get("match_rate")
                 if (
-                    rate is not None
+                    _finite(rate)
                     and join_verdict(rate, g.ok_threshold, g.weak_threshold) == "BROKEN"
                 ):
                     continue
@@ -855,17 +897,18 @@ class _Analyser:
                 text = f"← {src}"
                 if m is None:
                     # the forward side's label: a draft says so, a failed fact says nothing
-                    p = eff.primary
+                    p = _join_label(eff)
                     if p is None or p.status is _S.ERROR:
                         continue
                     self.used.append(p)
-                    text += f" ({self.unmeasured_how(eff, p)}){tag(p)}"
-                elif isinstance(cov, (int, float)):
+                    text += f" ({self.unmeasured_how(eff, p)}){_join_tag(eff)}"
+                else:
                     # a measured number always says how it is known (spec 2 G6); a sampled
-                    # one says so inside join_number
+                    # one says so inside join_number; an unknown coverage says so too
                     sampled = m.status is _S.ESTIMATED or method_class(m.method) == "sampled"
                     how = "" if sampled else f", {phrase(m)}"
-                    text += f" (coverage {join_number(m, 'coverage')}{how})"
+                    known = join_number(m, "coverage") if _finite(cov) else "unknown"
+                    text += f" (coverage {known}{how})"
                 col = join.right[0].column
                 assert col is not None
                 inbound.setdefault(col, []).append(text)
@@ -904,6 +947,8 @@ class _Analyser:
             return f"unmeasurable: {self.reason(u)}"
         if p.provenance is _P.DRAFTED:
             return "candidate, not measured"
+        if p.provenance is _P.MEASURED:
+            return f"{phrase(p)}, no numbers"
         return f"{phrase(p)}, not measured"
 
     def outgoing(self, eff: Effective, join: JoinRef) -> None:
@@ -914,17 +959,17 @@ class _Analyser:
         col = names[0] if len(names) == 1 else None
         lead = ident(names[0]) if col is not None else f"({lcols})"
         cast = f" (cast to {join.cast_to})" if join.cast_to else ""
-        m = pick_measured(eff)
+        m = _join_measured(eff)
         exp = eff.expectation
         if m is None:
-            p = eff.primary
+            p = _join_label(eff)
             if p is None or p.status is _S.ERROR:
                 return
-            how = self.unmeasured_how(eff, p)
+            how, dtag = self.unmeasured_how(eff, p), _join_tag(eff)
             self.used.append(p)
-            text = f"→ {target}{cast} ({how}){tag(p)}"
-            self.a.keys.append(f"{lead} → {target} ({how}){tag(p)}")
-            self.keyed(col, LITE_UP, f"JOIN {lcols} -> {target} {how.replace(', ', ' ')}{tag(p)}")
+            text = f"→ {target}{cast} ({how}){dtag}"
+            self.a.keys.append(f"{lead} → {target} ({how}){dtag}")
+            self.keyed(col, LITE_UP, f"JOIN {lcols} -> {target} {how.replace(', ', ' ')}{dtag}")
         else:
             self.used.append(m)
             v = m.value
@@ -1007,7 +1052,8 @@ class _Analyser:
                 draft = "draft " if is_draft(p) else ""
                 self.warn(f"{ident(name)} description {draft}failed: {self.reason(p)}{tag(p)}")
             elif isinstance(p.value.get("text"), str):
-                self.note(name, FULL_ONLY, self.free(str(p.value["text"]).strip()) + tag(p))
+                text = self.free(str(p.value["text"]).strip(), human=p.provenance is _P.HUMAN)
+                self.note(name, FULL_ONLY, text + tag(p))
                 self.used.append(p)
         elif col.comment:
             self.note(name, FULL_ONLY, self.free(col.comment.strip()))
@@ -1256,7 +1302,8 @@ class _Analyser:
             if f.provenance is _P.MEASURED or f.status is _S.ERROR:
                 continue
             raw_means, stored = f.value.get("means"), f.value.get("stored_as")
-            note = None if raw_means is None else self.free(str(raw_means))
+            human = f.provenance is _P.HUMAN
+            note = None if raw_means is None else self.free(str(raw_means), human=human)
             if f.provenance is _P.DRAFTED and stored:
                 how = "" if is_draft(f) else f" ({phrase(f)})"
                 self.warn(f"{q}: stored as {stored}, holds {note}{how}{tag(f)}")

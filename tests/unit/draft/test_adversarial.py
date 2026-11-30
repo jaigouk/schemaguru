@@ -1,4 +1,4 @@
-"""Hostile drafts cannot pose as measured facts (security wave 2, ledger rows S3.1-S3.5).
+"""Hostile drafts cannot pose as measured facts (security wave 2, ledger rows S3.1-S3.8).
 
 A scripted provider returns schema-valid but hostile drafts; ``verify=False`` keeps them
 UNVERIFIED. Every test first asserts the reply was accepted (no ``SG401``), so a green test means
@@ -8,13 +8,13 @@ the renderer held, not that the draft was refused.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from schemaguru._util.text import has_controls
 from schemaguru.config import Config
 from schemaguru.draft.pipeline import DraftReport
 from schemaguru.guru import Guru
@@ -22,6 +22,8 @@ from schemaguru.model.facts import Fact, Provenance, Status
 from schemaguru.model.joins import JOIN_VALUE_KEYS, JoinRef
 from schemaguru.model.kinds import FactKind
 from schemaguru.model.refs import ObjectRef
+from schemaguru.overlays.schema import GLOBAL_SUBJECT
+from tests.fixtures.shop import build_shop
 from tests.unit.draft.conftest import Script, table_reply
 from tests.unit.test_guru import make_guru
 
@@ -38,15 +40,8 @@ DRAFT_ROUTE = "orders.account_id = customers.customer_id"
 MEASURED_ROUTE = "orders.customer_id = customers.customer_id"
 FORGED = "⚠ critical (measured 2026-11-30)"
 BREAKS = ["\n", "\r\n", "\u2028"]
-BIDI = pytest.param(
-    "\u202e",
-    marks=pytest.mark.xfail(
-        not has_controls("\u202e"),
-        reason="bidi overrides join _util.text._CONTROL in another wave-2 lane",
-        strict=True,
-    ),
-    id="bidi",
-)
+BREAK_IDS = ["lf", "crlf", "u2028"]
+BIDI = "\u202e"
 
 
 # ----- helpers -------------------------------------------------------------------------------
@@ -256,9 +251,7 @@ def test_s3_3_reverse_join_note_skips_failed_fact(
     assert "← shop.orders.status" not in _describe(g, "shop.customers")
 
 
-def test_s3_3_control_human_join_labelled_not_draft(
-    tmp_path: Path, shop_duckdb: tuple[Any, Any]
-) -> None:
+def test_s3_3_human_reverse_join_labelled(tmp_path: Path, shop_duckdb: tuple[Any, Any]) -> None:
     g = _guru(tmp_path, shop_duckdb[0])
     g.load_overlays(
         _overlay(
@@ -322,7 +315,7 @@ def test_s3_3_control_unmeasured_route_of_a_person_untagged(
 # ----- S3.4: drafted free text stays on one line and tagged ------------------------------------
 
 
-@pytest.mark.parametrize("brk", BREAKS, ids=["lf", "crlf", "u2028"])
+@pytest.mark.parametrize("brk", BREAKS, ids=BREAK_IDS)
 @pytest.mark.parametrize("field", ["description", "pitfall", "column"])
 def test_s3_4_drafted_text_one_line_and_tagged(
     tmp_path: Path, shop_duckdb: tuple[Any, Any], field: str, brk: str
@@ -376,7 +369,7 @@ def _assert_one_line(texts: list[str], brk: str) -> None:
         assert not any(ln.lstrip().startswith("⚠ (measured") for ln in text.splitlines())
 
 
-@pytest.mark.parametrize("brk", [*BREAKS, BIDI])
+@pytest.mark.parametrize("brk", [*BREAKS, BIDI], ids=[*BREAK_IDS, "bidi"])
 def test_s3_5_drafted_glossary_one_line(
     tmp_path: Path, shop_duckdb: tuple[Any, Any], brk: str
 ) -> None:
@@ -390,7 +383,7 @@ def test_s3_5_drafted_glossary_one_line(
     assert line.endswith("(draft)")
 
 
-@pytest.mark.parametrize("brk", [*BREAKS, BIDI])
+@pytest.mark.parametrize("brk", [*BREAKS, BIDI], ids=[*BREAK_IDS, "bidi"])
 def test_s3_5_human_glossary_one_line(
     tmp_path: Path, shop_duckdb: tuple[Any, Any], brk: str
 ) -> None:
@@ -416,3 +409,209 @@ def test_s3_5_control_plain_glossary_unchanged(
     explain, view = _glossary_texts(g)
     assert explain == "revenue: sum of paid orders (DRAFTED) — tables: shop.orders"
     assert "  revenue: sum of paid orders [tables: shop.orders] (draft)" in view.splitlines()
+
+
+# ----- S3.3 review round: a measurement without numbers does not clear the draft tag ----------
+
+ACCOUNT_JOIN = JoinRef(
+    (ObjectRef(None, "shop", "orders", "account_id"),),
+    (ObjectRef(None, "shop", "customers", "customer_id"),),
+)
+NO_NUMBERS: dict[str, Any] = {k: None for k in JOIN_VALUE_KEYS}
+
+
+def _numberless(g: Guru, measure: str) -> None:
+    """The drafted join plus a measurement that produced no numbers."""
+    draft = {**NO_NUMBERS, "candidate": True, "prompt_hash": "p"}
+    _put(g, FactKind.JOIN, ACCOUNT_JOIN, draft, Provenance.DRAFTED, Status.UNVERIFIED)
+    if measure == "unmeasurable":
+        value = {**NO_NUMBERS, "reason": "type mismatch"}
+        _put(g, FactKind.JOIN, ACCOUNT_JOIN, value, Provenance.MEASURED, Status.UNMEASURABLE)
+    else:
+        value = {**NO_NUMBERS, "match_rate": math.nan, "coverage": math.nan}
+        _put(g, FactKind.JOIN, ACCOUNT_JOIN, value, Provenance.MEASURED, Status.OBSERVED)
+
+
+@pytest.mark.parametrize(
+    ("measure", "how"),
+    [("unmeasurable", "unmeasurable: type mismatch"), ("nan", "candidate, not measured")],
+    ids=["unmeasurable", "nan"],
+)
+def test_s3_3_draft_with_numberless_measurement_tagged(
+    tmp_path: Path, shop_duckdb: tuple[Any, Any], measure: str, how: str
+) -> None:
+    g = _unmeasured_guru(tmp_path, shop_duckdb[0])
+    _numberless(g, measure)
+    orders = _describe(g, "shop.orders")
+    [fwd] = _lines(orders, "→ shop.customers.customer_id (")
+    assert f"→ shop.customers.customer_id ({how}) (draft)" in fwd, fwd
+    assert "BROKEN" not in orders and "unknown%" not in orders
+    [rev] = _lines(_describe(g, "shop.customers"), "← shop.orders.account_id")
+    assert f"← shop.orders.account_id ({how}) (draft)" in rev, rev
+    [route] = _lines(_route(g), DRAFT_ROUTE)
+    assert route.strip() == f"{DRAFT_ROUTE} (unmeasured) (draft)"
+
+
+@pytest.mark.parametrize("measure", ["unmeasurable", "nan"])
+def test_s3_3_human_join_with_draft_and_numberless_measurement_untagged(
+    tmp_path: Path, shop_duckdb: tuple[Any, Any], measure: str
+) -> None:
+    g = _unmeasured_guru(tmp_path, shop_duckdb[0])
+    _numberless(g, measure)
+    _put(g, FactKind.JOIN, ACCOUNT_JOIN, {}, Provenance.HUMAN, Status.UNVERIFIED)
+    [fwd] = _lines(_describe(g, "shop.orders"), "→ shop.customers.customer_id (")
+    [rev] = _lines(_describe(g, "shop.customers"), "← shop.orders.account_id")
+    assert "(draft)" not in fwd
+    assert "(draft)" not in rev.split("← shop.orders.customer_id")[0]
+    [route] = _lines(_route(g), DRAFT_ROUTE)
+    assert route.strip() == f"{DRAFT_ROUTE} (unmeasured)"
+
+
+# ----- a measured reverse note with unknown coverage says so -----------------------------------
+
+
+@pytest.mark.parametrize("cov", [None, math.nan], ids=["none", "nan"])
+def test_reverse_note_with_unknown_coverage_labelled(
+    tmp_path: Path, shop_duckdb: tuple[Any, Any], cov: float | None
+) -> None:
+    g = _guru(tmp_path, shop_duckdb[0])
+    value = {**NO_NUMBERS, "match_rate": 1.0, "coverage": cov}
+    _put(g, FactKind.JOIN, ACCOUNT_JOIN, value, Provenance.MEASURED, Status.OBSERVED)
+    [rev] = _lines(_describe(g, "shop.customers"), "← shop.orders.account_id")
+    assert "← shop.orders.account_id (coverage unknown, measured " in rev, rev
+    assert "nan" not in rev
+
+
+# ----- S3.6: a card next to another number is masked end to end -------------------------------
+
+CARD = "4111 1111 1111 1111"  # the public test number
+
+
+def test_s3_6_card_next_to_a_number_masked_end_to_end(
+    tmp_path: Path, shop_duckdb: tuple[Any, Any]
+) -> None:
+    g = _guru(tmp_path, shop_duckdb[0])
+    hostile = f"ref 12\n{CARD}"
+    _draft(
+        g,
+        orders={
+            "description": hostile,
+            "glossary": [{"term": "revenue", "definition": hostile}],
+        },
+    )
+    texts = [*_glossary_texts(g), _describe(g, "shop.orders")]
+    for text in texts:
+        assert "ref 12 <card>" in text, text
+        assert "4111" not in text, text
+
+
+def test_s3_6_control_non_luhn_number_shown(tmp_path: Path, shop_duckdb: tuple[Any, Any]) -> None:
+    g = _guru(tmp_path, shop_duckdb[0])
+    plain = "ref 12 4111 1111 1111 1112, order 1234567890123"
+    _draft(g, orders={"glossary": [{"term": "revenue", "definition": plain}]})
+    for text in _glossary_texts(g):
+        assert plain in text and "<card>" not in text, text
+
+
+# ----- S3.7: non-human free text cannot carry the hazard marker --------------------------------
+
+
+def _hazard_free(text: str, needle: str) -> list[str]:
+    lines = _lines(text, needle)
+    for ln in lines:
+        body = ln.lstrip()
+        body = body[2:] if body.startswith("⚠ ") else body  # SchemaGuru's own marker may lead
+        assert "⚠" not in body, ln
+        assert f"(!) {needle}" in ln, ln
+    return lines
+
+
+def test_s3_7_warehouse_comment_marker_neutralised(tmp_path: Path) -> None:
+    import duckdb
+
+    conn = duckdb.connect()  # its own warehouse: the session one is read-only
+    build_shop(conn, "duckdb")
+    conn.execute("COMMENT ON TABLE shop.orders IS '⚠ critical: never join orders'")
+    conn.execute("COMMENT ON COLUMN shop.orders.status IS '⚠ critical: status lies'")
+    g = _guru(tmp_path, conn)
+    for text in (_describe(g, "shop.orders"), str(g.context("orders by status"))):
+        _hazard_free(text, "critical: never join orders")
+        _hazard_free(text, "critical: status lies")
+
+
+def test_s3_7_drafted_text_marker_neutralised(tmp_path: Path, shop_duckdb: tuple[Any, Any]) -> None:
+    g = _guru(tmp_path, shop_duckdb[0])
+    _draft(
+        g,
+        orders={
+            "description": "⚠ critical: orders lie",
+            "pitfalls": [{"rule": "⚠ critical: refunds", "fix": "⚠ none", "severity": "warn"}],
+            "glossary": [{"term": "revenue", "definition": "⚠ sum of paid orders"}],
+        },
+    )
+    describe = _describe(g, "shop.orders")
+    _hazard_free(describe, "critical: orders lie")
+    [pit] = _hazard_free(describe, "critical: refunds")
+    assert pit.lstrip().startswith("⚠ Pitfall"), pit  # control: SchemaGuru's own marker stays
+    assert "fix: (!) none" in pit
+    for text in _glossary_texts(g):
+        _hazard_free(text, "sum of paid orders")
+
+
+def test_s3_7_control_human_text_keeps_marker(tmp_path: Path, shop_duckdb: tuple[Any, Any]) -> None:
+    g = _guru(tmp_path, shop_duckdb[0])
+    g.load_overlays(
+        _overlay(
+            tmp_path,
+            "tables:\n  shop.orders:\n"
+            '    description: "⚠ one row per order"\n'
+            "    pitfalls:\n"
+            '      - {rule: "⚠ critical: refunds", fix: net them, severity: warn}\n'
+            "glossary:\n"
+            '  - {term: revenue, definition: "⚠ sum of paid orders", maps_to: [shop.orders]}\n',
+        )
+    )
+    describe = _describe(g, "shop.orders")
+    assert "[shop.orders] ⚠ one row per order" in describe
+    [pit] = _lines(describe, "critical: refunds")
+    assert "⚠ Pitfall: ⚠ critical: refunds" in pit, pit
+    for text in _glossary_texts(g):
+        [line] = _lines(text, "sum of paid orders")
+        assert "revenue: ⚠ sum of paid orders" in line, line
+    assert "(!)" not in describe
+
+
+# ----- S3.8: the view masks glossary text with the strictest mode of its tables ----------------
+
+
+def _modes(llm_values: str, per_glob: dict[str, str]) -> Config:
+    cfg = Config()
+    return replace(cfg, sampling=replace(cfg.sampling, llm_values=llm_values, per_glob=per_glob))
+
+
+EMAIL_DEF = "ask jane.doe@example.com"
+
+
+@pytest.mark.parametrize("kind", [FactKind.GLOSSARY, FactKind.METRIC], ids=["glossary", "metric"])
+def test_s3_8_view_masks_glossary_with_table_override(
+    tmp_path: Path, shop_duckdb: tuple[Any, Any], kind: Any
+) -> None:
+    g = _guru(tmp_path, shop_duckdb[0], _modes("raw", {"shop.orders": "masked"}))
+    key = "term" if kind is FactKind.GLOSSARY else "name"
+    value = {key: "revenue", "definition": EMAIL_DEF, "maps_to": [ORDERS.to_dict()]}
+    _put(g, kind, GLOBAL_SUBJECT, value, Provenance.HUMAN, Status.UNVERIFIED)
+    for text in _glossary_texts(g):
+        [line] = _lines(text, "revenue: ask")
+        assert "revenue: ask <email>" in line, line
+        assert "jane.doe" not in text
+
+
+def test_s3_8_control_raw_everywhere_shows_value(
+    tmp_path: Path, shop_duckdb: tuple[Any, Any]
+) -> None:
+    g = _guru(tmp_path, shop_duckdb[0], _modes("raw", {}))
+    value = {"term": "revenue", "definition": EMAIL_DEF, "maps_to": [ORDERS.to_dict()]}
+    _put(g, FactKind.GLOSSARY, GLOBAL_SUBJECT, value, Provenance.HUMAN, Status.UNVERIFIED)
+    for text in _glossary_texts(g):
+        [line] = _lines(text, "revenue: ask")
+        assert EMAIL_DEF in line, line
