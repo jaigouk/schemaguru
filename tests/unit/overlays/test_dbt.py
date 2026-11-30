@@ -7,10 +7,12 @@ from typing import Any
 import pytest
 
 from schemaguru.diagnostics import DiagnosticBag
+from schemaguru.guru import Guru
 from schemaguru.model.facts import Provenance, Status
 from schemaguru.model.joins import JoinRef
 from schemaguru.model.refs import ObjectRef
-from schemaguru.overlays import import_dbt
+from schemaguru.overlays import apply_dbt, import_dbt
+from schemaguru.overlays import dbt as dbt_module
 from schemaguru.store.sqlite import SQLiteStore
 
 from .conftest import FIXTURES
@@ -121,3 +123,56 @@ def test_module_docstring() -> None:
 
     doc = mod.__doc__ or ""
     assert "DECLARED" in doc and "UNVERIFIED" in doc and "manifest" in doc
+
+
+# ----- S4.2: manifest size cap and hostile nesting (security wave 2) --------------------------
+
+
+def _fact_ids(store: SQLiteStore) -> list[str]:
+    return sorted(f.id for f in store.iter_facts())
+
+
+def test_manifest_over_the_cap_is_refused_unread(
+    store: SQLiteStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    size = MANIFEST.stat().st_size
+    monkeypatch.setattr(dbt_module, "MAX_MANIFEST_BYTES", size - 1)
+
+    def no_read(*a: Any, **k: Any) -> str:
+        raise AssertionError("an oversized manifest must not be read")
+
+    monkeypatch.setattr(Path, "read_text", no_read)
+    before = _fact_ids(store)
+    bag = DiagnosticBag()
+    assert import_dbt(MANIFEST, store, diagnostics=bag) == []
+    assert apply_dbt(MANIFEST, store, diagnostics=bag) == []
+    assert [d.code for d in bag] == ["SG209", "SG209"]
+    assert f"{size} bytes" in next(iter(bag)).message and f"{size - 1}" in next(iter(bag)).message
+    assert _fact_ids(store) == before
+
+
+def test_manifest_at_the_cap_still_loads(
+    store: SQLiteStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dbt_module, "MAX_MANIFEST_BYTES", MANIFEST.stat().st_size)
+    bag = DiagnosticBag()
+    facts = import_dbt(MANIFEST, store, diagnostics=bag)
+    assert "SG209" not in [d.code for d in bag]
+    assert [f.kind.name for f in facts if f.kind.name == "JOIN"] == ["JOIN"]
+
+
+def test_manifest_cap_is_half_a_gibibyte() -> None:
+    assert dbt_module.MAX_MANIFEST_BYTES == 512 * 1024 * 1024
+
+
+def test_deeply_nested_manifest_never_raises(store: SQLiteStore, tmp_path: Path) -> None:
+    p = tmp_path / "deep.json"
+    p.write_text("[" * 200_000 + "]" * 200_000, encoding="utf-8")
+    before = _fact_ids(store)
+    bag = DiagnosticBag()
+    assert import_dbt(p, store, diagnostics=bag) == []
+    assert apply_dbt(p, store, diagnostics=bag) == []
+    diags = Guru(store=store).import_dbt(p)
+    assert [d.code for d in bag] == ["SG209", "SG209"]
+    assert [d.code for d in diags] == ["SG209"]
+    assert _fact_ids(store) == before

@@ -60,6 +60,7 @@ _TARGETS = ("model", "seed", "snapshot")
 DBT_LINEAGE_STATE = "dbt_lineage_facts"
 _REF = re.compile(r"""(?:ref|source)\(\s*(['"])(.+?)\1(?:\s*,\s*(['"])(.+?)\3)?\s*\)""")
 SOURCE = "dbt:manifest"
+MAX_MANIFEST_BYTES = 512 * 1024 * 1024  # [call] larger manifests are refused unread (SG209)
 
 
 def _list(x: Any) -> list[Any]:
@@ -407,8 +408,13 @@ def _import(
     sha256 of each lineage target's ``compiled_code``."""
     path = Path(manifest_path)
     try:
+        size = path.stat().st_size
+        if size > MAX_MANIFEST_BYTES:
+            msg = f"dbt manifest is {size} bytes, over the {MAX_MANIFEST_BYTES}-byte cap"
+            bag.add(Diagnostic("SG209", Severity.ERROR, msg, str(path)))
+            return [], False, {}
         manifest = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         bag.add(Diagnostic("SG209", Severity.ERROR, f"cannot read dbt manifest: {e}", str(path)))
         return [], False, {}
     if not isinstance(manifest, dict):

@@ -32,6 +32,41 @@ from schemaguru.overlays.schema import WaypointSpec
 from schemaguru.store.protocol import Store
 
 _MAX_BYTES = 8 * 1024 * 1024
+# [call] weight (nodes + scalar characters) that YAML aliases may add beyond what the file spells
+# out: ordinary anchor reuse is far below it; an alias bomb is far above it.
+_MAX_ALIAS_EXPANSION = 1 << 20
+_CYCLE = 1 << 62  # a recursive alias expands without bound
+
+
+def _alias_excess(root: yaml.Node) -> int:
+    """How much more the walk would read than the file writes: every node weighs 1 plus its
+    scalar text, counted once per distinct node (written) and once per use (expanded).
+    Memoised, so a billion-laughs graph costs its composed size."""
+    memo: dict[int, int] = {}
+    written = 0
+
+    def weight(node: yaml.Node) -> int:
+        nonlocal written
+        key = id(node)
+        if key in memo:
+            return memo[key]
+        memo[key] = _CYCLE  # met again while in progress: a cycle
+        if isinstance(node, yaml.ScalarNode):
+            own = 1 + len(node.value)
+            total = own
+        else:
+            own = 1
+            kids: list[yaml.Node] = (
+                [n for pair in node.value for n in pair]
+                if isinstance(node, yaml.MappingNode)
+                else list(node.value)
+            )
+            total = own + sum(weight(k) for k in kids)
+        written += own
+        memo[key] = total
+        return total
+
+    return weight(root) - written
 
 
 def _is_null(node: yaml.Node) -> bool:
@@ -865,7 +900,22 @@ def load_overlays(
         if root is None:
             continue
         try:
-            fl.run(root)
+            excess = _alias_excess(root)
+            if excess > _MAX_ALIAS_EXPANSION:
+                by = "an unbounded amount (a recursive alias)" if excess >= _CYCLE else str(excess)
+                bag.add(
+                    Diagnostic(
+                        "SG216",
+                        Severity.ERROR,
+                        f"YAML aliases expand the file by {by}, "
+                        f"over the {_MAX_ALIAS_EXPANSION} cap",
+                        str(path),
+                        "write the repeated content out, or reuse an anchor fewer times",
+                    )
+                )
+                fl.aborted = True
+            else:
+                fl.run(root)
         except RecursionError:
             bag.add(Diagnostic("SG208", Severity.ERROR, "overlay nested too deeply", str(path)))
             fl.aborted = True

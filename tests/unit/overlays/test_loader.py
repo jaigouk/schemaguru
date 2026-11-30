@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import time
 from datetime import date
 from pathlib import Path
+
+import pytest
 
 from schemaguru.diagnostics import DiagnosticBag
 from schemaguru.model.chains import FilterStep
 from schemaguru.model.facts import Provenance
 from schemaguru.model.joins import JoinRef
 from schemaguru.model.refs import ObjectRef
-from schemaguru.model.structure import Table
+from schemaguru.model.structure import Column, Table
 from schemaguru.overlays import load_overlays
+from schemaguru.overlays import loader as loader_module
 from schemaguru.overlays.schema import check_filter_syntax
 from schemaguru.store.sqlite import SQLiteStore
 
@@ -263,3 +267,120 @@ def test_glossary_maps_to_tables_only(store: SQLiteStore, tmp_path: Path) -> Non
     assert d.code == "SG203" and "is a column, expected a table" in d.message
     (g,) = facts
     assert [m["table"] for m in g.value["maps_to"]] == ["customers"]
+
+
+# ----- S4.1: YAML alias amplification (security wave 2) -------------------------------------
+
+
+def _bomb_use_cases(kb: int, n: int) -> str:
+    return (
+        "version: 1\ntables:\n  shop.orders:\n"
+        "    use_cases: [&a '" + "q" * (kb * 1024) + "', " + ", ".join(["*a"] * n) + "]\n"
+    )
+
+
+def test_alias_bomb_in_use_cases_is_refused_fast(store: SQLiteStore, tmp_path: Path) -> None:
+    """10 KB x 10 000 aliases: a 50 KB file the walk would read as 100 MB of questions."""
+    t = time.perf_counter()
+    facts, *_, bag = load(store, tmp_path, _bomb_use_cases(10, 10_000))
+    assert time.perf_counter() - t < 2
+    assert codes(bag) == ["SG216"]
+    assert facts == []
+    assert bag.failed_files == {str(tmp_path / "o.yaml")}
+
+
+def test_alias_bomb_anchored_elsewhere_is_refused(store: SQLiteStore, tmp_path: Path) -> None:
+    text = (
+        "version: 1\nx: &a '" + "q" * 10_240 + "'\n"
+        "tables:\n  shop.orders:\n    use_cases: [" + ", ".join(["*a"] * 10_000) + "]\n"
+    )
+    facts, *_, bag = load(store, tmp_path, text)
+    assert "SG216" in codes(bag) and facts == []
+
+
+def test_nested_alias_bomb_is_refused_fast(store: SQLiteStore, tmp_path: Path) -> None:
+    """Billion laughs: 9 levels of 10 aliases = 10^9 leaves; the check stays linear."""
+    lines = ["version: 1", "x0: &l0 [lol, lol, lol, lol, lol, lol, lol, lol, lol, lol]"]
+    lines += [f"x{i}: &l{i} [" + ", ".join([f"*l{i - 1}"] * 10) + "]" for i in range(1, 9)]
+    lines += ["tables:", "  shop.orders:", "    use_cases: *l8"]
+    t = time.perf_counter()
+    facts, *_, bag = load(store, tmp_path, "\n".join(lines) + "\n")
+    assert time.perf_counter() - t < 2
+    assert "SG216" in codes(bag) and facts == []
+
+
+def test_columns_alias_reused_across_stored_tables_is_refused(tmp_path: Path) -> None:
+    """``columns: *big`` over 200 stored tables: a million diagnostics from a 175 KB file."""
+    s = SQLiteStore(tmp_path / "many.db")
+    try:
+        for i in range(200):
+            ref = ObjectRef(None, "shop", f"orders_{i}")
+            s.upsert_tables([Table(ref, "table")])
+            col = ObjectRef(None, "shop", f"orders_{i}", "status")
+            s.upsert_columns(ref, [Column(col, 1, "STRING", "STRING", True, None, None)])
+        body = "version: 1\ntables:\n  shop.orders_0:\n    columns: &big\n"
+        body += "".join(f"      nope_{j}: {{description: x}}\n" for j in range(5000))
+        body += "".join(f"  shop.orders_{i}: {{columns: *big}}\n" for i in range(1, 200))
+        t = time.perf_counter()
+        facts, *_, bag = load(s, tmp_path, body)
+        assert time.perf_counter() - t < 2
+        assert codes(bag) == ["SG216"] and facts == []
+    finally:
+        s.close()
+
+
+def test_alias_cap_is_the_call_constant(
+    store: SQLiteStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ten aliases of a 100-character question add ~1 000 units beyond the written file."""
+    text = _bomb_use_cases(0, 10).replace("&a ''", "&a '" + "q" * 100 + "'")
+    monkeypatch.setattr(loader_module, "_MAX_ALIAS_EXPANSION", 500)
+    facts, *_, bag = load(store, tmp_path, text)
+    assert codes(bag) == ["SG216"] and facts == []
+    assert "over the 500 cap" in next(iter(bag)).message
+    monkeypatch.setattr(loader_module, "_MAX_ALIAS_EXPANSION", 5000)
+    facts, *_, bag = load(store, tmp_path, text, "o2.yaml")
+    assert list(bag) == [] and len(facts[0].value["questions"]) == 11
+
+
+def test_ordinary_alias_reuse_still_loads(store: SQLiteStore, tmp_path: Path) -> None:
+    text = (
+        "version: 1\ntables:\n"
+        "  shop.orders:\n    description: &d One row per thing.\n"
+        "    columns: &cols\n      status: {description: state}\n"
+        "  shop.customers:\n    description: *d\n"
+        "  shop.payments:\n    description: *d\n"
+    )
+    facts, *_, bag = load(store, tmp_path, text)
+    assert list(bag) == []
+    assert sorted(f.subject.canonical() for f in facts) == [
+        "shop.customers", "shop.orders", "shop.orders.status", "shop.payments",
+    ]  # fmt: skip
+
+
+def test_alias_bomb_costs_its_file_only(store: SQLiteStore, tmp_path: Path) -> None:
+    (tmp_path / "a.yaml").write_text(_bomb_use_cases(10, 10_000), encoding="utf-8")
+    (tmp_path / "b.yaml").write_text(
+        "version: 1\ntables:\n  shop.orders:\n    description: fine\n", encoding="utf-8"
+    )
+    facts, *_, bag = load_overlays([tmp_path], store, today=TODAY)
+    assert codes(bag) == ["SG216"] and bag.failed_files == {str(tmp_path / "a.yaml")}
+    assert [f.value["text"] for f in facts] == ["fine"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "version: 1\ntables:\n  shop.orders:\n    use_cases: &u [a, *u]\n",
+        "version: 1\ntables:\n  shop.orders: &t\n    columns: {status: *t}\n",
+        "[" * 100_000 + "]" * 100_000,
+        "version: 1\ntables:\n  shop.orders:\n    use_cases: " + "[" * 100_000 + "]" * 100_000,
+    ],
+    ids=["recursive-list", "recursive-map", "deep-root", "deep-use-cases"],
+)
+def test_recursive_alias_and_deep_nesting_never_raise(
+    store: SQLiteStore, tmp_path: Path, text: str
+) -> None:
+    facts, *_, bag = load(store, tmp_path, text)
+    assert facts == []
+    assert codes(bag) and set(codes(bag)) <= {"SG208", "SG216"}

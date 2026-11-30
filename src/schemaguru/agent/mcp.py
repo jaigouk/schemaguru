@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from schemaguru.__about__ import __version__
+from schemaguru._util.text import has_controls
 from schemaguru.agent.dispatch import MAX_ECHO, error_text, handle_tool_call
 from schemaguru.agent.tools import ToolHost, tool_definitions
 
@@ -42,7 +43,10 @@ def resource_ref(uri: str) -> str | None:
     if not uri.startswith(RESOURCE_PREFIX):
         return None
     ref = uri[len(RESOURCE_PREFIX) :].split("#", 1)[0].split("?", 1)[0]
-    ref = unquote(ref).strip()
+    ref = unquote(ref)
+    if has_controls(ref):  # a decoded line break would forge a line wherever the ref is echoed
+        return None
+    ref = ref.strip()
     return ref or None
 
 
