@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import contextlib
 import os
-import threading
 import time
-from collections.abc import Callable
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -21,7 +19,7 @@ from schemaguru.overlays import loader as loader_module
 from schemaguru.overlays.schema import check_filter_syntax
 from schemaguru.store.sqlite import SQLiteStore
 
-from .conftest import FIXTURES
+from .conftest import FIXTURES, bounded, posix_only, stale_fstat
 
 TODAY = date(2026, 11, 24)
 
@@ -520,29 +518,12 @@ def test_realistic_shared_column_block_loads(
 
 # ----- S4.5: a non-regular overlay file is refused, never read (security wave 2) ------------
 
-posix_only = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX only")
-
-
-def _bounded(fn: Callable[[], object], fifo: Path, seconds: float = 2.0) -> object:
-    """Run ``fn`` in a daemon thread; fail (never hang the suite) if it has not returned."""
-    out: list[object] = []
-    th = threading.Thread(target=lambda: out.append(fn()), daemon=True)
-    t = time.perf_counter()
-    th.start()
-    th.join(seconds)
-    if th.is_alive():
-        with contextlib.suppress(OSError):  # a writer that closes at once: the reader sees EOF
-            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
-        pytest.fail(f"blocked for more than {seconds} s on a non-regular file")
-    assert time.perf_counter() - t < seconds
-    return out[0]
-
 
 @posix_only
 def test_fifo_overlay_is_refused_not_read(store: SQLiteStore, tmp_path: Path) -> None:
     p = tmp_path / "o.yaml"
     os.mkfifo(p)
-    facts, *_, bag = _bounded(lambda: load_overlays([p], store, today=TODAY), p)  # type: ignore[misc]
+    facts, *_, bag = bounded(lambda: load_overlays([p], store, today=TODAY), p)  # type: ignore[misc]
     assert codes(bag) == ["SG208"] and "not a regular file" in next(iter(bag)).message
     assert facts == [] and bag.failed_files == {str(p)}
 
@@ -555,7 +536,7 @@ def test_symlink_to_fifo_in_overlay_dir_is_refused(store: SQLiteStore, tmp_path:
     os.mkfifo(fifo)
     (d / "a.yaml").symlink_to(fifo)
     (d / "b.yaml").write_text("version: 1\ntables:\n  shop.orders:\n    description: fine\n")
-    facts, *_, bag = _bounded(lambda: load_overlays([d], store, today=TODAY), fifo)  # type: ignore[misc]
+    facts, *_, bag = bounded(lambda: load_overlays([d], store, today=TODAY), fifo)  # type: ignore[misc]
     assert codes(bag) == ["SG208"] and bag.failed_files == {str(d / "a.yaml")}
     assert [f.value["text"] for f in facts] == ["fine"]
 
@@ -588,16 +569,10 @@ def test_overlay_over_the_byte_cap_is_refused(
 def test_overlay_grown_after_stat_is_still_capped(
     store: SQLiteStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``stat`` reports 0 bytes (the file grew after it): the read itself stops at cap + 1."""
+    """``fstat`` reports 0 bytes (the file grew after it): the read itself stops at cap + 1."""
     p = tmp_path / "o.yaml"
     p.write_text(_FINE, encoding="utf-8")
-    real_stat = Path.stat
-
-    def stale(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
-        st = real_stat(self, follow_symlinks=follow_symlinks)
-        return st if self != p else os.stat_result((*st[:6], 0, *st[7:10]))
-
-    monkeypatch.setattr(Path, "stat", stale)
+    monkeypatch.setattr(os, "fstat", stale_fstat(p))
     monkeypatch.setattr(loader_module, "_MAX_BYTES", len(_FINE) - 1)
     facts, *_, bag = load_overlays([p], store, today=TODAY)
     assert codes(bag) == ["SG208"] and facts == []
@@ -608,3 +583,130 @@ def test_recursive_alias_is_named_as_such(store: SQLiteStore, tmp_path: Path) ->
     facts, *_, bag = load(store, tmp_path, text)
     assert codes(bag) == ["SG216"] and facts == []
     assert "a recursive alias" in next(iter(bag)).message
+
+
+@posix_only
+def test_fifo_swapped_in_after_the_check_is_refused_not_read(
+    store: SQLiteStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Any path-level check says "regular file" (the swap happens after it): the type is checked
+    on the open descriptor, so the FIFO is still refused (SG208) and never blocks."""
+    p = tmp_path / "o.yaml"
+    os.mkfifo(p)
+    regular = tmp_path / "regular.yaml"
+    regular.write_text(_FINE, encoding="utf-8")
+    real_stat = Path.stat
+
+    def swapped(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        return real_stat(regular if self == p else self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", swapped)
+    facts, *_, bag = bounded(lambda: load_overlays([p], store, today=TODAY), p)  # type: ignore[misc]
+    assert codes(bag) == ["SG208"] and "not a regular file" in next(iter(bag)).message
+    assert facts == [] and bag.failed_files == {str(p)}
+
+
+# ----- S4.1: waivers cost one set lookup or one compiled glob each (security wave 2) --------
+
+
+def test_one_waiver_aliased_37000_times_is_linear(tmp_path: Path) -> None:
+    """The reviewer's repro: 50 tables x 300 columns, one exact waiver aliased 37 000 times.
+    It took 92 s when every waiver scanned every stored subject with ``fnmatchcase``."""
+    s = _wide_store(tmp_path, 50, [f"c{k}" for k in range(1, 301)])
+    try:
+        body = "version: 1\nwaivers:\n"
+        body += "  - &w {fact: 'VALUES shop.zz.zz', reason: r, expires: 2027-01-31}\n"
+        body += "  - *w\n" * 37_000
+        t = time.perf_counter()
+        _, _, _, waivers, bag = load(s, tmp_path, body)
+        elapsed = time.perf_counter() - t
+        assert len(waivers) == 37_001 and codes(bag) == ["SG203"] * 37_001
+        assert elapsed < 2, f"{elapsed:.1f} s"
+    finally:
+        s.close()
+
+
+def test_20000_distinct_exact_waivers_are_linear(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """20 000 written-out exact waivers on 50 x 300 columns. The walk is timed, not the whole
+    load: PyYAML's pure-Python compose of these 1.3 MB alone takes ~1.7 s. The walk took 33 s
+    when every waiver scanned every stored subject; it is a set lookup each now."""
+    s = _wide_store(tmp_path, 50, [f"c{k}" for k in range(300)])
+    walked: list[float] = []
+    real_run = loader_module._FileLoader.run
+
+    def timed_run(self: Any, root: Any) -> None:
+        t = time.perf_counter()
+        real_run(self, root)
+        walked.append(time.perf_counter() - t)
+
+    monkeypatch.setattr(loader_module._FileLoader, "run", timed_run)
+    try:
+        body = "version: 1\nwaivers:\n" + "".join(
+            f"  - {{fact: VALUES shop.t{i}.c{k}, reason: r, expires: 2027-01-31}}\n"
+            for i in range(50)
+            for k in range(400)
+        )
+        _, _, _, waivers, bag = load(s, tmp_path, body)
+        assert len(waivers) == 20_000 and codes(bag) == ["SG203"] * 5_000  # c300..c399
+        assert len(walked) == 1 and walked[0] < 2, f"{walked[0]:.1f} s"
+    finally:
+        s.close()
+
+
+def test_exact_and_glob_waivers_match_as_fnmatchcase(store: SQLiteStore, tmp_path: Path) -> None:
+    """Negative controls: exact subjects match exactly (case-sensitive), globs as ``fnmatchcase``;
+    a repeated glob reuses its first answer."""
+    text = "version: 1\nwaivers:\n" + "".join(
+        f"  - {{fact: '{f}', reason: r, expires: 2030-01-01}}\n"
+        for f in (
+            "VALUES shop.orders.status",  # exact, stored
+            "VALUES shop.ORDERS.status",  # exact, wrong case: never matches
+            "VALUES shop.orders.stat",  # exact prefix: never matches
+            "VALUES shop.orders.stat?s",  # ? glob
+            "VALUES shop.[op]ayments",  # [] glob
+            "VALUES shop.orders.*",  # * glob
+            "VALUES shop.Orders.*",  # glob, wrong case
+            "VALUES shop.orders.*",  # the same glob again
+        )
+    )
+    *_, waivers, bag = load(store, tmp_path, text)
+    assert len(waivers) == 8 and codes(bag) == ["SG203"] * 3
+    unmatched = [d.message.split("'")[1] for d in bag]
+    assert unmatched == [
+        "VALUES shop.ORDERS.status",
+        "VALUES shop.orders.stat",
+        "VALUES shop.Orders.*",
+    ]
+
+
+def test_glob_waivers_past_the_cap_are_skipped(
+    store: SQLiteStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One bad item costs one item: the third distinct glob is refused (SG208); the earlier
+    globs, a repeat of one of them and exact waivers still load."""
+    monkeypatch.setattr(loader_module, "_MAX_GLOB_WAIVERS", 2, raising=False)
+    text = "version: 1\nwaivers:\n" + "".join(
+        f"  - {{fact: '{f}', reason: r, expires: 2030-01-01}}\n"
+        for f in (
+            "VALUES shop.orders.*",
+            "VALUES shop.customers.*",
+            "VALUES shop.payments.*",  # third distinct glob: over the cap
+            "VALUES shop.orders.*",  # a repeat is not a new pattern
+            "VALUES shop.orders.status",  # exact: never counted
+        )
+    )
+    *_, waivers, bag = load(store, tmp_path, text)
+    assert codes(bag) == ["SG208"]
+    assert "too many distinct glob waivers" in next(iter(bag)).message
+    assert [w.fact_pattern for w in waivers] == [
+        "VALUES shop.orders.*",
+        "VALUES shop.customers.*",
+        "VALUES shop.orders.*",
+        "VALUES shop.orders.status",
+    ]
+
+
+def test_glob_waiver_cap_is_a_thousand() -> None:
+    assert loader_module._MAX_GLOB_WAIVERS == 1000

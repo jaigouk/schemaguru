@@ -7,10 +7,12 @@ offending entry is skipped. An empty YAML key (``key:``) is the same as an absen
 from __future__ import annotations
 
 import difflib
+import fnmatch
+import os
+import re
 import stat
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timezone
-from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +41,22 @@ _MAX_BYTES = 8 * 1024 * 1024
 _MAX_ALIAS_TEXT = 8 * 1024 * 1024
 _MAX_ALIAS_NODES = 1 << 18
 _CYCLE = 1 << 62  # a recursive alias expands without bound
+# [call] distinct glob waiver patterns per file; each costs one scan of the stored subjects, so
+# further ones are skipped (SG208). Exact subjects are a set lookup and are not counted.
+_MAX_GLOB_WAIVERS = 1000
+_GLOB_CHARS = re.compile(r"[*?\[]")
+
+
+def _read_regular(path: Path, cap: int) -> tuple[int, bytes]:
+    """``(size, data)`` of a regular file: at most ``cap + 1`` bytes, nothing when ``fstat``
+    already says it is over ``cap``. The type is checked on the open descriptor (opened
+    non-blocking), so a FIFO or device swapped in after any path check is refused, never read."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags), "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):  # a FIFO or device would block the read
+            raise OSError("not a regular file")
+        return st.st_size, (b"" if st.st_size > cap else f.read(cap + 1))
 
 
 def _alias_excess(root: yaml.Node) -> tuple[int, int]:
@@ -106,6 +124,7 @@ class _FileLoader:
         self.waivers: list[Waiver] = []
         self._ctor = yaml.SafeLoader("")
         self._subjects: set[str] | None = None
+        self._globs: dict[str, bool] = {}  # glob subject -> matches a stored subject
         self._lineage: list[tuple[Fact, yaml.Node]] = []
         self._columns: dict[ObjectRef, dict[str, list[str]]] = {}
 
@@ -790,11 +809,28 @@ class _FileLoader:
                 hint='e.g. fact: "VALUES shop.orders.status"',
             )
             return
-        if not any(fnmatchcase(s, subject.strip()) for s in self.stored_subjects()):
+        subject = subject.strip()
+        if not _GLOB_CHARS.search(subject):
+            hit = subject in self.stored_subjects()
+        elif subject in self._globs:
+            hit = self._globs[subject]
+        elif len(self._globs) >= _MAX_GLOB_WAIVERS:
+            self.diag(
+                "SG208",
+                f"waiver for {pattern!r}: too many distinct glob waivers in this file (over "
+                f"{_MAX_GLOB_WAIVERS}); it is ignored",
+                m["fact"],
+                hint="list exact subjects, or merge globs into fewer, wider ones",
+            )
+            return
+        else:  # compiled once per distinct glob; same semantics as fnmatch.fnmatchcase
+            match = re.compile(fnmatch.translate(subject)).match
+            hit = self._globs[subject] = any(match(s) for s in self.stored_subjects())
+        if not hit:
             self.diag(
                 "SG203",
                 f"waiver for {pattern!r}: no table, column, join or fact in the store matches "
-                f"{subject.strip()!r}; the waiver can never apply",
+                f"{subject!r}; the waiver can never apply",
                 m["fact"],
                 severity=Severity.WARNING,
             )
@@ -900,13 +936,8 @@ def load_overlays(
     for path in _expand(paths):
         fl = _FileLoader(str(path), store, bag, now)
         try:
-            if not stat.S_ISREG(path.stat().st_mode):  # a FIFO or device would block the read
-                raise OSError("not a regular file")
-            with path.open("rb") as f:
-                data = f.read(
-                    _MAX_BYTES + 1
-                )  # cap + 1: a file grown since the stat is still caught
-            if len(data) > _MAX_BYTES:
+            size, data = _read_regular(path, _MAX_BYTES)
+            if max(size, len(data)) > _MAX_BYTES:  # cap + 1 read: growth since fstat is caught
                 bag.add(Diagnostic("SG208", Severity.ERROR, "overlay file too large", str(path)))
                 bag.failed_files.add(str(path))
                 continue

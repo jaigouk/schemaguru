@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-import contextlib
 import json
 import os
-import threading
 import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -16,11 +13,12 @@ from schemaguru.guru import Guru
 from schemaguru.model.facts import Provenance, Status
 from schemaguru.model.joins import JoinRef
 from schemaguru.model.refs import ObjectRef
+from schemaguru.model.structure import Column, Table
 from schemaguru.overlays import apply_dbt, import_dbt
 from schemaguru.overlays import dbt as dbt_module
 from schemaguru.store.sqlite import SQLiteStore
 
-from .conftest import FIXTURES
+from .conftest import FIXTURES, bounded, posix_only, stale_fstat
 
 MANIFEST = FIXTURES / "dbt" / "manifest.json"
 
@@ -185,21 +183,6 @@ def test_deeply_nested_manifest_never_raises(store: SQLiteStore, tmp_path: Path)
 
 # ----- S4.5: a non-regular manifest is refused, never read (security wave 2) -----------------
 
-posix_only = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX only")
-
-
-def _bounded(fn: Callable[[], object], fifo: Path, seconds: float = 2.0) -> object:
-    """Run ``fn`` in a daemon thread; fail (never hang the suite) if it has not returned."""
-    out: list[object] = []
-    th = threading.Thread(target=lambda: out.append(fn()), daemon=True)
-    th.start()
-    th.join(seconds)
-    if th.is_alive():
-        with contextlib.suppress(OSError):  # a writer that closes at once: the reader sees EOF
-            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
-        pytest.fail(f"blocked for more than {seconds} s on a non-regular manifest")
-    return out[0]
-
 
 @posix_only
 @pytest.mark.parametrize("via_symlink", [False, True], ids=["fifo", "symlink-to-fifo"])
@@ -215,8 +198,8 @@ def test_fifo_manifest_is_refused_not_read(
     before = _fact_ids(store)
     bag = DiagnosticBag()
     t = time.perf_counter()
-    assert _bounded(lambda: import_dbt(path, store, diagnostics=bag), fifo) == []
-    assert _bounded(lambda: apply_dbt(path, store, diagnostics=bag), fifo) == []
+    assert bounded(lambda: import_dbt(path, store, diagnostics=bag), fifo) == []
+    assert bounded(lambda: apply_dbt(path, store, diagnostics=bag), fifo) == []
     assert time.perf_counter() - t < 2
     assert [d.code for d in bag] == ["SG209", "SG209"]
     assert "not a regular file" in next(iter(bag)).message
@@ -236,15 +219,60 @@ def test_symlink_to_regular_manifest_still_loads(store: SQLiteStore, tmp_path: P
 def test_manifest_grown_after_stat_is_still_capped(
     store: SQLiteStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``stat`` reports 0 bytes (the file grew after it): the read itself stops at cap + 1."""
-    real_stat = Path.stat
+    """``fstat`` reports 0 bytes (the file grew after it): the read itself stops at cap + 1."""
     monkeypatch.setattr(dbt_module, "MAX_MANIFEST_BYTES", MANIFEST.stat().st_size - 1)
-
-    def stale(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
-        st = real_stat(self, follow_symlinks=follow_symlinks)
-        return st if self != MANIFEST else os.stat_result((*st[:6], 0, *st[7:10]))
-
-    monkeypatch.setattr(Path, "stat", stale)
+    monkeypatch.setattr(os, "fstat", stale_fstat(MANIFEST))
     bag = DiagnosticBag()
     assert import_dbt(MANIFEST, store, diagnostics=bag) == []
     assert [d.code for d in bag] == ["SG209"] and "over the" in next(iter(bag)).message
+
+
+@posix_only
+def test_fifo_swapped_in_after_the_check_is_refused_not_read(
+    store: SQLiteStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Any path-level check says "regular file" (the swap happens after it): the type is checked
+    on the open descriptor, so the FIFO is still refused (SG209) and never blocks."""
+    fifo = tmp_path / "manifest.json"
+    os.mkfifo(fifo)
+    real_stat = Path.stat
+
+    def swapped(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        return real_stat(MANIFEST if self == fifo else self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", swapped)
+    bag = DiagnosticBag()
+    assert bounded(lambda: import_dbt(fifo, store, diagnostics=bag), fifo) == []
+    assert [d.code for d in bag] == ["SG209"] and "not a regular file" in next(iter(bag)).message
+
+
+# ----- S4.1: a column lookup reads the store once per table (security wave 2) --------------
+
+
+def test_many_unknown_column_descriptions_are_linear(tmp_path: Path) -> None:
+    """One model on a 300-column stored table, 20 000 descriptions of unknown columns: < 2 s
+    (17.5 s when every entry re-read ``store.columns``)."""
+    s = SQLiteStore(tmp_path / "wide.db")
+    try:
+        ref = ObjectRef(None, "shop", "orders")
+        s.upsert_tables([Table(ref, "table")])
+        names = [f"c{k}" for k in range(1, 301)] + ["status"]
+        s.upsert_columns(
+            ref,
+            [
+                Column(ObjectRef(None, "shop", "orders", n), k, "STRING", "STRING", True)
+                for k, n in enumerate(names, 1)
+            ],
+        )
+        cols: dict[str, Any] = {f"z{k}": {"description": "d"} for k in range(20_000)}
+        cols["STATUS"] = {"description": "Order state."}  # control: still found (case-folded)
+        node = {"resource_type": "model", "schema": "shop", "name": "orders", "columns": cols}
+        p = tmp_path / "manifest.json"
+        p.write_text(json.dumps({"nodes": {"model.p.orders": node}}), encoding="utf-8")
+        t = time.perf_counter()
+        facts = import_dbt(p, s)
+        elapsed = time.perf_counter() - t
+        assert [f.subject.canonical() for f in facts] == ["shop.orders.status"]
+        assert elapsed < 2, f"{elapsed:.1f} s"
+    finally:
+        s.close()
