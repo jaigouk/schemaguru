@@ -44,7 +44,7 @@ embeddings = ["numpy>=1.26"]
 tiktoken = ["tiktoken>=0.7"]
 mcp = ["mcp>=2.3"]
 server = ["starlette>=0.37", "uvicorn>=0.30"]
-langchain = ["langchain-core>=1.8"]
+langchain = ["langchain-core>=1.8; python_version >= '3.11'"]
 llamaindex = ["llama-index-core>=0.14"]
 openai-agents = ["openai-agents>=0.26"]
 lineage = ["sqlglot>=30,<31"]
@@ -67,7 +67,7 @@ all = [
   "mcp>=2.3",
   "starlette>=0.37",
   "uvicorn>=0.30",
-  "langchain-core>=1.8",
+  "langchain-core>=1.8; python_version >= '3.11'",
   "llama-index-core>=0.14",
   "openai-agents>=0.26",
   "sqlglot>=30,<31",
