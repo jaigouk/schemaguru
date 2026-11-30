@@ -181,6 +181,14 @@ the current measurement is picked (`edges._pick_measurement`, `pick_measured`), 
 numeric one still applies, and the view decides "measured" by the graph's rule (a non-finite
 `match_rate` is unknown, never BROKEN). S2.4 (found by the framing lane): `quote()` applies
 `escape_controls` to every rendered value, so a value stays one quoted item on its line.
+S3.6 revised after the second privacy review (per-window masking left parts of phone lists
+visible and ran 2.25 s on 100k characters): when any 13–19 digit window of a digit run passes
+Luhn, the **whole run** is masked (recall over precision, like the path rule); spans are computed
+once per run (< 1 s at `MAX` input); separators include `.`, `/`, Unicode dashes and NBSP
+variants, and the run boundary is "not a digit", so a card glued to a word is found. Number lists
+that contain a Luhn-valid window are over-masked by design. Accepted LLM text becomes HUMAN
+(`draft/accept.py`), so its `⚠` is kept: a person accepted it. A public `pii.policy.strictest()`
+replaces the view's and `explain_term`'s copies of the strictest-mode logic.
 
 ### Task 4: Loaders under hostile input (S4.1–S4.4)
 
