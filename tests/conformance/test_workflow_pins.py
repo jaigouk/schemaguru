@@ -2,7 +2,8 @@
 
 Every ``uses:`` in ``.github/workflows/*.yml`` names an action by its full 40-hex commit SHA,
 with the tag it came from as a trailing comment (``@<sha>  # v4.4.0``); a tag or a branch can be
-moved under us, a commit cannot. Local actions (``./x``) and ``docker://`` images are exempt.
+moved under us, a commit cannot. Local actions (``./x``) are exempt; ``docker://`` images must
+be pinned by digest (``docker://<image>@sha256:<64 hex>``), since an image tag moves too.
 ``ci.yml`` audits the dev environment with ``pip-audit``, and Dependabot keeps the pins current.
 """
 
@@ -17,8 +18,9 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
 SHA = re.compile(r"[0-9a-f]{40}")
-PINNED_LINE = re.compile(r"^\s*(?:-\s+)?uses:\s*\S+@[0-9a-f]{40}\s+#\s*v\d")
-USES_LINE = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)")
+DOCKER = re.compile(r"docker://[^@\s]+@sha256:[0-9a-f]{64}")
+PINNED_LINE = re.compile(r"^\s*(?:-\s+)?uses:\s*([\"']?)\S+@[0-9a-f]{40}\1\s+#\s*v\d")
+USES_LINE = re.compile(r"^\s*(?:-\s+)?uses:\s*[\"']?([^\s\"']+)")
 
 
 def _uses(text: str) -> list[str]:
@@ -34,7 +36,11 @@ def _uses(text: str) -> list[str]:
 def _unpinned(text: str) -> list[str]:
     bad = []
     for ref in _uses(text):
-        if ref.startswith(("./", "docker://")):
+        if ref.startswith("./"):
+            continue
+        if ref.startswith("docker://"):
+            if not DOCKER.fullmatch(ref):
+                bad.append(ref)
             continue
         _, at, version = ref.rpartition("@")
         if not at or not SHA.fullmatch(version):
@@ -90,11 +96,39 @@ def test_tags_branches_and_short_shas_are_refused() -> None:
     assert _unpinned(reusable) == ["org/repo/.github/workflows/x.yml@main"]
 
 
-def test_local_docker_and_pinned_actions_pass() -> None:
-    text = _steps("./local-action", "docker://alpine:3.20", GOOD)
+DIGEST = "0123456789abcdef" * 4
+
+
+def test_local_docker_digest_and_pinned_actions_pass() -> None:
+    text = _steps("./local-action", f"docker://alpine@sha256:{DIGEST}", GOOD)
     assert _unpinned(text) == []
     assert _untagged(text) == []
     assert _unpinned("name: x\non: push\n") == []
+
+
+def test_docker_images_without_a_digest_are_refused() -> None:
+    for ref in (
+        "docker://alpine:3.20",
+        "docker://alpine",
+        "docker://ghcr.io/org/img:latest",
+        f"docker://alpine@sha256:{DIGEST[:-1]}",
+        f"docker://alpine@sha256:{DIGEST.upper()}",
+        f"docker://alpine@sha512:{DIGEST}",
+    ):
+        assert _unpinned(_steps(ref)) == [ref], ref
+
+
+def test_a_quoted_pin_with_its_tag_passes() -> None:
+    sha = "11d5960a326750d5838078e36cf38b85af677262"
+    for q in ('"', "'"):
+        text = _steps(f"{q}a/b@{sha}{q}  # v1.2.3", f"{q}./local-action{q}")
+        assert _unpinned(text) == [], q
+        assert _untagged(text) == [], q
+
+
+def test_a_mismatched_quote_is_refused() -> None:
+    sha = "11d5960a326750d5838078e36cf38b85af677262"
+    assert _untagged(_steps(f"\"a/b@{sha}'  # v1.2.3")) != []
 
 
 def test_a_pin_without_its_tag_comment_is_refused() -> None:
