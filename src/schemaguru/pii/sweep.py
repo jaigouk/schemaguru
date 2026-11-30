@@ -163,6 +163,48 @@ def _iban_sub(text: str) -> str:
     return "<iban>" + text[len(text[:end].rstrip()) :]
 
 
+# A run of digit groups split by single spaces or dashes (linear: each group is unambiguous).
+_DIGIT_RUN = _b(r"\d+(?:[ \-]\d+)*")
+_DIGIT_GROUP = re.compile(r"\d+")
+
+
+def _card_spans(run: str) -> list[tuple[int, int]]:
+    """Card windows of a digit run: whole groups, 13-19 digits, Luhn-valid (``d.card_ok``).
+
+    A run may hold other numbers next to a card (``qty 12 4111 ...``, or a line break joined
+    by ``one_line``), so the whole run rarely validates: it is trimmed to its valid windows on
+    group boundaries, like ``_iban_prefix`` trims an IBAN. Overlapping windows are merged, not
+    ranked: padding that makes a longer window validate by chance (``1 1 1 ... 4111``) would
+    otherwise leave most of the card shown.
+    """
+    groups = [(m.start(), m.end()) for m in _DIGIT_GROUP.finditer(run)]
+    merged: list[list[int]] = []  # [first group, last group], in order
+    for i in range(len(groups)):
+        n = 0
+        for j in range(i, len(groups)):
+            n += groups[j][1] - groups[j][0]
+            if n > 19:
+                break
+            if n >= 13 and d.card_ok(run[groups[i][0] : groups[j][1]]):
+                if merged and i <= merged[-1][1]:
+                    merged[-1][1] = max(merged[-1][1], j)
+                else:
+                    merged.append([i, j])
+    return [(groups[i][0], groups[j][1]) for i, j in merged]
+
+
+def _card_ok(run: str) -> bool:
+    return bool(_card_spans(run))
+
+
+def _card_sub(run: str) -> str:
+    out, pos = [], 0
+    for a, b in _card_spans(run):
+        out += [run[pos:a], "<card>"]
+        pos = b
+    return "".join(out) + run[pos:]
+
+
 _RULES: tuple[_Rule, ...] = (
     ("secret", _b(d.JWT_RE.pattern), d.jwt_ok, _tok("<secret>")),
     ("secret", _KV_PASSWORD, _password_ok, _kv_sub_for(_KV_PASSWORD)),
@@ -173,7 +215,7 @@ _RULES: tuple[_Rule, ...] = (
     ("email", re.compile(d.EMAIL_RE.pattern), lambda _m: True, _tok("<email>")),
     ("uuid", _b(d.UUID_RE.pattern), lambda _m: True, _tok("<uuid>")),
     ("iban", _b(d.IBAN_RE.pattern), _iban_ok, _iban_sub),
-    ("card", _b(d.CARD_RE.pattern), d.card_ok, _tok("<card>")),
+    ("card", _DIGIT_RUN, _card_ok, _card_sub),
     ("ip", re.compile(rf"(?<![\w.]){d.IPV4_RE.pattern}(?![\w]|\.\d)"), d.ipv4_ok, _tok("<ip>")),
     ("ip", re.compile(rf"(?<![\w:]){d.IPV6_RE.pattern}(?![\w:])"), d.ipv6_ok, _tok("<ip>")),
     ("hex", _b(d.HEX_RE.pattern), d.hex_ok, lambda m: f"<hex{len(m)}>"),
