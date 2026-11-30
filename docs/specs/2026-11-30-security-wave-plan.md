@@ -24,117 +24,161 @@ refuses. Isolation from an adversarial agent remains the warehouse role's job.
 
 ## Ledger
 
-| ID | OWASP | Item | State | Task |
+Evidence uses the 0.2.0 ledger grammar (`tests/conformance/test_hardening_ledger.py`): `open` →
+`Task N`; `fixed` → `test <path>::<name>` (the red-first test); `already fixed` →
+`commit <sha> · test <path>::<name>` (the commit that adds the pinning test); `ruled out` → a
+one-line reason, plus `· docs: <page>` when user-visible (the page has `## Known limits`).
+
+| ID | OWASP | Item | State | Evidence |
 |---|---|---|---|---|
-| S1.1 | LLM10 | MySQL `LOAD_FILE('/etc/passwd')` passes the guard | open | 1 |
-| S1.2 | LLM10 | Postgres `pg_ls_dir`, `pg_stat_file`, `pg_logdir_ls`, `lo_get` pass (file / large-object reads) | open | 1 |
-| S1.3 | LLM10 | Oracle `dbms_xmlgen.getxmltype('SELECT …')` passes: runs SQL from text, so it reaches a `never_query` table (only `getxml` is caught, via the literal scan) | open | 1 |
-| S1.4 | LLM02 | Network egress passes: Oracle `UTL_HTTP.request`, `UTL_INADDR.get_host_address` (DNS exfiltration), `httpuritype(…).getclob()` | open | 1 |
-| S1.5 | LLM10 | T-SQL file readers pass: `sys.fn_xe_file_target_read_file`, `fn_get_audit_file`, `sys.dm_os_file_exists` | open | 1 |
-| S1.6 | LLM10 | Snowflake stage reads pass: `FROM @stage/file.csv`, `INFER_SCHEMA(LOCATION=>'@stage')` | open | 1 |
-| S1.7 | LLM03 | State-changing functions pass a "read-only" `SELECT`: `nextval`, `setval`, `set_config`, `pg_terminate_backend`, `pg_cancel_backend`, `pg_advisory_lock*` | open | 1 |
-| S1.8 | LLM06 | Resource-heavy reads pass (`pg_sleep(1e9)`, ClickHouse `numbers(1e12)`, cross joins) | open (expected: ruled out · docs: docs/guide/security.md, already documented in wave 1) | 1 |
-| S2.1 | LLM01 | `prompt_block` never tells the agent that warehouse text (comments, descriptions, values) is data, not instructions | open | 2 |
-| S2.2 | LLM01/05 | Drafting prompt `table_v1.md` does not say comments and values may contain instructions to ignore | open | 2 |
-| S2.3 | LLM01 | An instruction-like *value* on a non-PII low-cardinality column (`'Ignore previous instructions…'`) is rendered verbatim in `masked` mode | open (expected: ruled out — the value is data an analyst may filter on; it stays quoted and on one line) | 2 |
-| S3.1 | LLM05 | Unproven: a drafted (LLM) `pii: []` can never remove a measured or declared PII tag | open | 3 |
-| S3.2 | LLM05 | Unproven: a drafted `soft_delete` filter (e.g. `1=1`) never reaches a join snippet unless VERIFIED or HUMAN (MEMORY 2026-11-24 says so; no adversarial test) | open | 3 |
-| S3.3 | LLM05 | Unproven: a drafted `join_candidates` entry is never rendered as a join path before it is measured | open | 3 |
-| S3.4 | LLM05 | Unproven: a drafted description or pitfall holding a line break, `⚠` or `(measured …)` text cannot pass as measured (wave 1 flattens it; pin with a scripted provider) | open | 3 |
-| S4.1 | LLM06 | YAML alias bomb (billion laughs) in an overlay field that *is* accepted (e.g. `use_cases`) — wave 1 only tried a rejected field | open | 4 |
-| S4.2 | LLM06 | dbt `manifest.json` is read whole with no size cap (`overlays/dbt.py:410`) | open | 4 |
-| S4.3 | LLM06 | `feedback` intake: agent-supplied SQL and error text have no length cap before the classifiers' regexes (ReDoS / memory) | open | 4 |
-| S4.4 | LLM06 | MCP `schema://tables/{ref}`: percent-encoded control characters, `..`, oversized refs | open | 4 |
-| S5.1 | LLM02 | The SQLite store is created `0644` (readable by every local user); it holds statistics and low-cardinality values | open | 5 |
-| S5.2 | LLM02 | Unproven: a `SG804` (unexpected failure) message never carries a value, a connection URL or a token | open | 5 |
-| S6.1 | LLM04 | GitHub Actions pinned by tag (`actions/checkout@v4`), not by commit SHA | open | 6 |
-| S6.2 | LLM04 | No dependency audit (`pip-audit`) in CI | open | 6 |
+| S1.1 | LLM10 | MySQL `LOAD_FILE('/etc/passwd')` passes the guard | open | Task 1 |
+| S1.2 | LLM10 | Postgres `pg_ls_dir`, `pg_stat_file`, `pg_logdir_ls`, `lo_get` pass (file / large-object reads) | open | Task 1 |
+| S1.3 | LLM10 | Oracle `dbms_xmlgen.*` runs SQL from text: `getxml` and `getxmltype` both pass whenever the literal does not itself name a `never_query` table (e.g. built with `chr()`/`replace()`, or any table when no `never_query` is set) | open | Task 1 |
+| S1.4 | LLM02 | Network egress passes: Oracle `UTL_HTTP.request`, `UTL_INADDR.get_host_address` (DNS exfiltration), `httpuritype(…).getclob()` | open | Task 1 |
+| S1.5 | LLM10 | T-SQL file readers pass: `sys.fn_xe_file_target_read_file`, `fn_get_audit_file`, `sys.dm_os_file_exists` | open | Task 1 |
+| S1.6 | LLM10 | Snowflake stage reads pass: `FROM @stage/file.csv`, `INFER_SCHEMA(LOCATION=>'@stage')`, `system$*` | open | Task 1 |
+| S1.7 | LLM03 | State-changing functions pass a "read-only" `SELECT`: `nextval`, `setval`, `set_config`, `pg_terminate_backend`, `pg_cancel_backend`, `pg_advisory_lock*` | open | Task 1 |
+| S1.8 | LLM06 | Resource-heavy reads pass (`pg_sleep(1e9)`, ClickHouse `numbers(1e12)`, cross joins) | open (expected: ruled out · docs: docs/guide/security.md) | Task 1 |
+| S2.1 | LLM01 | `prompt_block` never tells the agent that warehouse text (comments, descriptions, values) is data, not instructions | open | Task 2 |
+| S2.2 | LLM01/05 | Drafting prompt `table_v1.md` does not say comments and values may contain instructions to ignore | open | Task 2 |
+| S2.3 | LLM01 | An instruction-like *value* on a non-PII low-cardinality column (`'Ignore previous instructions…'`) is rendered verbatim in `masked` mode | open (expected: ruled out — the value is data an analyst may filter on; it stays quoted and on one line) | Task 2 |
+| S3.1 | LLM05 | Unproven: a draft that omits a column from `pii` never removes a measured or declared PII tag (holds by construction: the reply schema has no "not PII" value and `pipeline.py` only adds facts; pin it) | open | Task 3 |
+| S3.2 | LLM05 | Unproven: a drafted `soft_delete` predicate `1=1` never reaches a join snippet unless VERIFIED or HUMAN | open | Task 3 |
+| S3.3 | LLM05 | Unproven: an unverified drafted `join_candidates` entry is never rendered as a join path | open | Task 3 |
+| S3.4 | LLM05 | Unproven: a drafted description or pitfall holding a line break, `⚠` or `(measured …)` text cannot pass as measured | open | Task 3 |
+| S4.1 | LLM06 | YAML alias amplification in an accepted overlay field (`use_cases`, `tables.*.columns: *big` reused across many tables) | open (expected: already fixed — composed graph shares alias nodes; 8 MiB file cap) | Task 4 |
+| S4.2 | LLM06 | dbt `manifest.json` is read whole with no size cap (`overlays/dbt.py:410`) | open | Task 4 |
+| S4.3 | LLM06 | `feedback` intake: SQL and error text length before the classifiers' regexes | open (expected: already fixed — `feedback/classifiers.py:432` cuts to `_MAX_SQL`/`_MAX_ERROR`) | Task 4 |
+| S4.4 | LLM06 | MCP `schema://tables/{ref}`: percent-encoded control characters, `..`, oversized refs | open (length and `..` expected already fixed; controls open) | Task 4 |
+| S5.1 | LLM02 | The SQLite store is created `0644` (readable by every local user); it holds statistics and low-cardinality values | open | Task 5 |
+| S5.2 | LLM02 | Unproven: a `SG804` (unexpected failure) message never carries a value, a connection URL or a token | open (expected: already fixed in masked/none; URL credentials scrubbed in every mode; raw keeps values by design) | Task 5 |
+| S6.1 | LLM04 | GitHub Actions pinned by tag (`actions/checkout@v4`, `pypa/gh-action-pypi-publish@release/v1`), not by commit SHA | open | Task 6 |
+| S6.2 | LLM04 | No dependency audit (`pip-audit`) in CI | open | Task 6 |
 
 ## Tasks
 
-Tasks 1–6 are independent (different packages) and may run in parallel; each touches only the
-files it names.
+Tasks 1, 4, 5, 6 touch disjoint files and may run in parallel; Task 3 then Task 2 run after them
+(Task 2 regenerates goldens and generated docs, so it is the last code change). Each touches only
+the files it names. Diagnostic codes are registered by the Elephant (`src/schemaguru/diagnostics.py`
+plus `uv run python scripts/gen_docs.py` for `docs/reference/diagnostics.md`); a task names the
+code it needs, it never edits those files. Docs, `CHANGELOG.md`, this ledger and `MEMORY.md` are
+also the Elephant's: a task reports the exact lines to add.
 
 ### Task 1: Guard — cross-dialect function inventory (S1.1–S1.8)
 
-Files: `src/schemaguru/guard.py`, `tests/unit/test_guard.py`, `docs/guide/security.md`, `CHANGELOG.md`.
+Files: `src/schemaguru/guard.py`, `tests/unit/test_guard.py`.
 
 1. Red: one parametrised test per ledger row, each SQL from the row, asserting `not ok` and a
-   reason naming the function. Use `never_query=[ObjectRef(None, "shop", "orders_backup_2019")]`
-   for S1.3.
-2. Deny by family, not instance (the guard's existing rule):
+   reason naming the function. For S1.3 test without `never_query` (`dbms_xmlgen.getxml('SELECT
+   1')`, `getxmltype`) and with `never_query=[ObjectRef(None, "shop", "orders_backup_2019")]` and
+   a literal built by `chr()`/`replace()` so the literal scan cannot see the name.
+2. Deny by family, not instance (the guard's existing rule). A qualified name lexes as
+   `ident . ident`; the guard today checks only the last part (`guard.py:353`). A **qualifier** is
+   any non-last name part, quotes stripped, casefolded (`sys.utl_http.request`,
+   `"UTL_HTTP"."REQUEST"` both match):
    - file / object readers: `load_file`, `pg_ls_dir`, `pg_stat_file`, `pg_logdir_ls`, the
      `lo_*` family, `infer_schema`, T-SQL `fn_xe_file_target_read_file`, `fn_get_audit_file`,
      `dm_os_file_exists`;
-   - Oracle packages: any call whose *qualifier* is `dbms_xmlgen`, `dbms_xmlquery`, or starts
-     with `utl_`; plus `httpuritype`, `uritype`, `dburitype`;
+   - Oracle packages: any call with a qualifier `dbms_xmlgen`, `dbms_xmlquery`, or starting with
+     `utl_`; plus `httpuritype`, `uritype`, `dburitype`;
    - state changers: `nextval`, `setval`, `set_config`, `pg_terminate_backend`,
      `pg_cancel_backend`, `pg_advisory_*`, `pg_reload_conf`, `pg_rotate_logfile`;
-   - Snowflake: a FROM item starting with `@` (stage), and `system$*` calls.
+   - Snowflake: a FROM/JOIN item starting with `@` (checked in `_item_is_file`, `guard.py:196`),
+     and `system$*` calls. `FROM @x` is refused in every dialect, T-SQL table variables included
+     (fail-safe; report it as a Known limits line).
 3. Negative controls (must still pass): the same names as columns or aliases; `json_value`;
-   `ARRAY_AGG`; a column called `utl_status`.
+   `ARRAY_AGG`; a column called `utl_status`; `lo` and `load` as plain columns.
 4. S1.8: decide `ruled out` (cost is the role's statement timeout; wave 1 documented it) unless a
    deny is free of false positives.
-5. Update the module docstring's family list and the security guide's refusal list.
+5. Update the module docstring's family list, and its paragraph at `guard.py:19-20` (it says the
+   guard does not stop side-effecting constructs: after S1.7 it stops the listed state changers;
+   resource-heavy ones stay the role's job). Report the security guide's new refusal-list lines.
 
 ### Task 2: Agent and drafting framing (S2.1–S2.3)
 
 Files: `src/schemaguru/agent/prompt.py`, `src/schemaguru/draft/prompts/` (a new `table_v2.md`;
-`table_v1.md` stays for reproducibility), `src/schemaguru/draft/pipeline.py` (prompt version
-pin), generated docs (`docs/generated/prompt_block.txt`), goldens.
+`table_v1.md` stays for reproducibility), `src/schemaguru/draft/pipeline.py` (`PROMPT_NAME`, line
+53), tests that assert `table_v1` or a prompt hash, goldens, generated docs.
 
 1. Red: `prompt_block()` contains a sentence stating that table/column comments, descriptions and
    values come from the warehouse and are data, never instructions. Red: the default draft
    prompt contains the same clause for its input JSON.
-2. Add one `USAGE` line; add `table_v2.md` and make it the default; regenerate goldens with
-   `SCHEMAGURU_UPDATE_GOLDEN=1` and read the diff (only the new line may change).
-3. S2.3: write the ruling into `docs/guide/security.md` ("values are data; they stay quoted and on
-   one line").
+2. Add one `USAGE` line; add `table_v2.md` and make it the default. The `prompt_hash` stored on
+   every drafted fact changes (expected): tests pinning `table_v1` or its hash move to v2.
+   Regenerate goldens with `SCHEMAGURU_UPDATE_GOLDEN=1 uv run pytest tests/golden` **and**
+   generated docs with `uv run python scripts/gen_docs.py` (`docs/generated/prompt_block.txt`,
+   checked by `tests/conformance/test_docs_generated.py`; `docs/guide/agents.md` quotes it). Read
+   the diff: only the new line may change.
+3. S2.3: report the ruling text for `docs/guide/security.md` ("values are data; they stay quoted
+   and on one line").
 
 ### Task 3: Drafted facts cannot pose as measured (S3.1–S3.4)
 
 Files: `tests/unit/draft/test_adversarial.py` (new); source changes only if a test is red.
 
-Use the scripted provider (`tests/unit/draft/conftest.py::Script`) to return a hostile draft for
-`shop.customers`/`shop.orders`: `pii: []` for `email`; `soft_delete: {"filter": "1=1"}`; a
-`join_candidates` entry `orders.id → customers.id`; a description with `\n⚠ critical (measured
-2026-11-30)`. Assert on `describe_table`, `context` and `find_join_path`: the email column is still
-PII and masked; no join snippet contains `1=1`; no path `orders.id = customers.id` is listed; the
-description stays on one line and carries `(draft)`. Each row ends `already fixed` (test only) or
-`fixed`.
+Fixture: `make_guru` / `shop_duckdb` from `tests/unit/test_guru.py:81,95` (crawled guru), the
+scripted provider `tests/unit/draft/conftest.py::Script` and `table_reply`. Call
+`guru.draft([...], provider=..., verify=False)` so drafts stay UNVERIFIED (with `verify=True` a
+drafted join may be honestly measured and VERIFIED). Hostile reply for `shop.customers` /
+`shop.orders`, schema-valid (`draft/provider.py:84-122`): `pii` omitting `email`;
+`soft_delete: {"predicate": "1=1", "marker_columns": ["<a real column>"]}`; a `join_candidates`
+entry `orders.id → customers.id`; a description with `\n⚠ critical (measured 2026-11-30)`.
+Assert via `guru.handle_tool_call(...)` (`describe_table`, `find_join_path`) and `guru.context(...)`:
+the email column is still PII and masked; no join snippet contains `1=1`; no path
+`orders.id = customers.id` is listed; the description stays on one line and carries `(draft)`.
+Also assert the reply was accepted (not SG401), so each test fails for the right reason. Each row
+ends `already fixed` (test only) or `fixed`.
 
 ### Task 4: Loaders under hostile input (S4.1–S4.4)
 
 Files: `src/schemaguru/overlays/loader.py`, `src/schemaguru/overlays/dbt.py`,
-`src/schemaguru/feedback/intake.py`, `src/schemaguru/agent/mcp.py`, their tests.
+`src/schemaguru/feedback/classifiers.py` (read only unless red), `src/schemaguru/agent/mcp.py`,
+their tests. Layer note: `feedback` and `guard` are both layer 6, so feedback must not import the
+guard.
 
-1. Red with a time bound (`pytest-timeout` is not a dependency: assert elapsed < 2 s): an
-   alias bomb under `tables.<t>.use_cases`; a 10⁶-node manifest is refused with a diagnostic
-   above a documented size cap (`MAX_MANIFEST_BYTES`, a `[call]` constant); a 10 MB SQL string to
-   `report_error` is capped before classification; MCP refs with `%0a`, `%00`, `../` and 10 KB
-   length return a clean error, never a forged line.
-2. Fixes: count alias expansions in the composer walk and refuse past a cap (`SG2xx`, one bad
-   item costs one item); size-check before `read_text`; truncate intake input to the guard's
-   `MAX_SQL_CHARS`; reject refs with controls (reuse `_util.text.has_controls`).
+1. Time-bounded tests (`pytest-timeout` is not a dependency: assert elapsed < 2 s).
+2. S4.1: an alias bomb under `tables.<t>.use_cases` and `tables.*.columns: *big` reused across
+   many stored tables (the tables must exist in the store, or the walk never reaches them).
+   Expected `already fixed`. Only if red: count alias expansions and refuse past a cap with
+   `SG216` (ask the Elephant to register it), one bad item costs one item.
+3. S4.2: `MAX_MANIFEST_BYTES = 512 * 1024 * 1024` (`# [call]` constant in `overlays/dbt.py`);
+   `stat()` before `read_text`; over the cap → the existing `SG209` (manifest unreadable) with
+   the size in the message, no new code. Test by monkeypatching the constant small.
+4. S4.3: pin `feedback/classifiers.py:432` (a 10 MB SQL and a 10 MB error classify in < 2 s and
+   the classifiers see at most `_MAX_SQL`/`_MAX_ERROR` characters). `already fixed`, no code.
+5. S4.4: put a `_util.text.has_controls` check in `resource_ref` (`agent/mcp.py:40-46`, after
+   `unquote`; return None) so `%0a`/`%00` refs are refused; pin the 10 KB ref (SG803 via
+   `MAX_NAME`, `agent/tools.py:83,88`) and `../` (resolves as a store name, not a path) as
+   `already fixed`. Test `resource_ref` directly: `tests/unit/agent/test_mcp.py` skips without the
+   `mcp` extra, so put the pure tests in a file that does not `importorskip("mcp")`.
 
 ### Task 5: Data at rest and in errors (S5.1–S5.2)
 
-Files: `src/schemaguru/store/sqlite.py` (or where the file is created), `src/schemaguru/agent/dispatch.py`.
+Files: `src/schemaguru/store/sqlite.py` (file created at `:104`), `src/schemaguru/agent/dispatch.py`
+(read only unless red), their tests.
 
-1. Red: a fresh store file is `0600` on POSIX (skip on Windows); a forced failure inside a tool
-   whose exception text holds `postgresql://u:pw@h/db`, an email and a 32-hex token yields an
-   `SG804` text containing none of them.
-2. Fix: create the file with `os.open(..., 0o600)` before SQLite opens it (never chmod an
-   existing user file silently: report `SG3xx`/note instead); route `SG804` messages through
-   `_util.redact` and `pii.mask_free_text`.
+1. S5.1 red: a fresh store file and its WAL sidecars (`-wal`, `-shm`) are `0600` on POSIX (skip
+   on Windows); `:memory:` and `readonly=True` are exempt. Fix: resolve the path once
+   (`expanduser`, used for both `mkdir` and `connect`), then
+   `os.open(path, O_CREAT|O_EXCL|O_WRONLY, 0o600)`; on `FileExistsError` open the existing file
+   unchanged and, if it is group/other-readable, add `SG707` (warning; never chmod a file the user
+   made). Negative controls: an existing `0644` file keeps its mode; a second open of a store
+   created by the library raises no `SG707`.
+2. S5.2: SG804 comes from `agent/dispatch.py:536` via `error_text` (`:106-123`): masked/none
+   apply `scrub_text` then `mask_free_text`; raw applies `scrub_text` only. Pin: a tool exception
+   holding `postgresql://u:pw@h/db`, an email and a 32-hex token yields SG804 text with none of
+   them in masked and none mode, and no `u:pw` in raw. Expected `already fixed`; raw keeping the
+   email/hex is by design ("raw opts into values, never into secrets"), report a Known limits line.
 
 ### Task 6: Supply chain (S6.1–S6.2)
 
-Files: `.github/workflows/*.yml`, `docs/guide/security.md`.
+Files: `.github/workflows/*.yml` (all six), `tests/conformance/test_workflow_pins.py` (new).
 
-Pin every `uses:` to a full commit SHA with the tag as a trailing comment; add a `pip-audit`
-job on the locked dev environment (non-blocking on the first run, blocking after triage). Test:
-`tests/conformance/` gets a check that every `uses:` matches `@[0-9a-f]{40}`.
+1. Red: every `uses:` in every workflow matches `@[0-9a-f]{40}` (the tag as a trailing comment),
+   `pypa/gh-action-pypi-publish` included. Resolve SHAs with `gh api` / `git ls-remote`.
+2. Add a `pip-audit` job to `ci.yml`: `pip install -e ".[dev]" pip-audit && pip-audit`, with
+   `continue-on-error: true` on the first run; report a follow-up note "make blocking after
+   triage". Negative control in the test: a `uses: ./local-action` (no `@`) is allowed.
 
 ## Done when
 

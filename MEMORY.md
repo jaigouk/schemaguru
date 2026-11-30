@@ -164,3 +164,15 @@ How to apply: every free text goes through `TableRenderer.free`, which calls
 skips any table or column whose name holds a control character (`SG111`, a note, one bad item
 costs one item); `canonical()` stays the exact identity and is never escaped. New text-SQL or
 file-reading functions join `guard._TEXT_SQL_FUNCTIONS` (or a family) with a red-first test.
+
+## 2026-11-30 - Wave 2 plan amended after a cold read
+Why: a fresh reviewer could not build several rows as written: S4.3's fix crossed the layer rule
+(`feedback` and `guard` are both layer 6) and the cap already existed; Task 3's hostile draft was
+not schema-valid (it would fail as SG401, passing for the wrong reason) and `verify=True` could
+honestly verify the drafted join; S1.3's description was wrong; codes and regeneration steps were
+missing.
+How to apply: ledger rows carry evidence in the 0.2.0 grammar. A guard "qualifier" is any non-last
+name part, unquoted and casefolded. Diagnostic codes are registered only when a code path emits
+them (the registry is checked against the source); a size cap on a file that already has an
+"unreadable" code reuses that code. Hostile-draft tests use a schema-valid reply, `verify=False`,
+and also assert the reply was accepted.
