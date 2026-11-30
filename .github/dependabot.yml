@@ -1,0 +1,8 @@
+# Keeps the commit-SHA pins in .github/workflows current (the tag comment is updated with them).
+# No pip ecosystem: without a lock file it would only bump the ranges in pyproject.toml.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

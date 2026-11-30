@@ -46,7 +46,7 @@ def test_triggers_and_limits() -> None:
         "python3 -m benchmarks.scale.compare bench.json --baseline-dir benchmarks/results" in runs
     )
     uploads = [
-        s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@v4")
+        s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@")
     ]
     assert uploads and uploads[0]["with"]["path"] == "bench.json"
     assert uploads[0].get("if") == "always()"  # a failing run keeps its numbers
