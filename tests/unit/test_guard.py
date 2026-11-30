@@ -1201,3 +1201,105 @@ def test_s1_10_trailing_backslash_repro_refused() -> None:
     # the reviewer's exact text: 'C:\' ends the string only without backslash escapes
     v = check_sql("SELECT * FROM sys.dm_os_enumerate_filesystem('C:\\', '*')")
     assert v.reasons == ("SG801: ambiguous across SQL dialects",)
+
+
+@pytest.mark.parametrize(
+    ("sql", "name"),
+    [
+        pytest.param(
+            "SELECT utl_http.request@\"LNK\"('http://x') FROM dual", "utl_http", id="quoted-link"
+        ),
+        pytest.param(
+            "SELECT dbms_xmlgen.getxml@\"LNK\"('select 1') FROM dual",
+            "dbms_xmlgen",
+            id="xmlgen-quoted-link",
+        ),
+        pytest.param(
+            "SELECT utl_http.request@lnk@inst('http://x') FROM dual", "utl_http", id="link@inst"
+        ),
+        pytest.param(
+            "SELECT utl_http.request@lnk.\"x\"('http://x') FROM dual",
+            "utl_http",
+            id="link-quoted-part",
+        ),
+        pytest.param('SELECT load_file@"L"."K"@i(\'/etc/passwd\')', "load_file", id="mixed"),
+    ],
+)
+def test_s1_11_link_call_forms_refused(sql: str, name: str) -> None:
+    _refused(sql, name)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT id FROM shop.users WHERE email = 'a@b.com'",
+        "SELECT @p AS a, @q FROM shop.orders WHERE id = @p AND total > @q",
+        "SELECT id FROM shop.orders WHERE id IN (@p, @q)",
+    ],
+)
+def test_s1_11_link_negative_controls_pass(sql: str) -> None:
+    v = check_sql(sql, never_query=_NQ_BACKUP)
+    assert v.ok, v.reasons
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("SELECT LOAD_F\u0131LE('/etc/passwd')", id="dotless-i"),
+        pytest.param("SELECT LOAD_FI\u00adLE('/etc/passwd')", id="soft-hyphen"),
+        pytest.param("SELECT LOAD_FILE\u200d('/etc/passwd')", id="zwj-before-paren"),
+        pytest.param("SELECT LOAD\u200c_FILE('/etc/passwd')", id="zwnj"),
+        pytest.param("SELECT LOAD_\u200bFILE('/etc/passwd')", id="zwsp"),
+        pytest.param("SELECT LOAD_FI\u2060LE('/etc/passwd')", id="word-joiner"),
+        pytest.param("SELECT LOAD_F\ufeffILE('/etc/passwd')", id="bom"),
+        pytest.param("SELECT \"LOAD_FI\u00adLE\"('/etc/passwd')", id="quoted-soft-hyphen"),
+    ],
+)
+def test_s1_12_invisible_and_dotless_names_refused(sql: str) -> None:
+    _refused(sql, "load_file")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param('SELECT * FROM shop."pay\u00adments"', id="quoted-soft-hyphen"),
+        pytest.param("SELECT * FROM shop.[pay\u200dments]", id="bracket-zwj"),
+        pytest.param("SELECT * FROM shop.pay\u200bments", id="bare-zwsp"),
+        pytest.param("SELECT 'shop.pay\u00adments'", id="literal-soft-hyphen"),
+    ],
+)
+def test_s1_12_invisible_never_query_refused(sql: str) -> None:
+    v = check_sql(sql, never_query=[ObjectRef(None, "shop", "payments")])
+    assert not v.ok, sql
+    assert any("SG802" in r for r in v.reasons), v.reasons
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT gr\u00f6\u00dfe, na\u00efve FROM shop.products",
+        "SELECT \u9867\u5ba2 FROM shop.customers",
+        'SELECT "na\u00efve" AS "\u9867\u5ba2" FROM shop.customers',
+        # known limit: other-script look-alikes (Cyrillic i) are not folded; a plain name here
+        "SELECT LOAD_F\u0456LE FROM shop.orders",
+    ],
+)
+def test_s1_12_non_ascii_names_pass(sql: str) -> None:
+    v = check_sql(sql, never_query=[ObjectRef(None, "shop", "payments")])
+    assert v.ok, v.reasons
+
+
+@pytest.mark.parametrize(
+    "ch", [pytest.param("\u00e9", id="e-acute"), pytest.param("\ufdfa", id="ligature")]
+)
+def test_s1_12_long_non_ascii_name_is_linear(ch: str) -> None:
+    import time
+
+    sql = "SELECT " + ch * 99_893
+    assert len(sql) == 99_900
+    best = 9.0
+    for _ in range(3):
+        t0 = time.perf_counter()
+        check_sql(sql)
+        best = min(best, time.perf_counter() - t0)
+    assert best < 1.0, best

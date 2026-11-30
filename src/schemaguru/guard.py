@@ -58,11 +58,15 @@ folded) is an Oracle package or type that runs SQL by text, reads files or reach
 ``dbms_xmlgen``, ``dbms_xmlquery``, ``dbms_sql``, ``dbms_ldap``, ``dbms_xslprocessor``,
 ``dbms_pipe``, ``urifactory``, ``utl_*`` (``utl_http``, ``utl_inaddr``, ``utl_file``),
 ``*uritype`` (``dbms_random``, ``dbms_lob`` pass). A name followed by ``@link`` then ``(`` is a
-call (Oracle remote call ``pkg.fn@link(``, ``fn@link.example.com(``). Names are compared after
-NFKD folding with combining marks removed and casefolding (``LOAD_F\u0130LE``, ``LOAD_F\u00cdLE``
-and fullwidth letters all read ``load_file``; never-query names and literals are folded the
-same way), and a non-ASCII letter, digit or combining mark stays inside the name it touches,
-so non-ASCII identifiers are names, not refused.
+call (Oracle remote call ``pkg.fn@link(``, ``fn@"LNK"(``, ``fn@link.example.com(``,
+``fn@lnk@inst(``; each link part bare or quoted). Names are compared after NFKD folding with
+combining marks and format characters (Cf: soft hyphen, ZWJ, ZWNJ, ZWSP, word joiner, BOM)
+removed, dotless ``\u0131`` read as ``i``, and casefolding (``LOAD_F\u0130LE``,
+``LOAD_F\u00cdLE``, ``LOAD_F\u0131LE``, ``LOAD_FI\u00adLE`` and fullwidth letters all read
+``load_file``; never-query names and literals are folded the same way), and a non-ASCII letter,
+digit, combining mark or format character stays inside the name it touches, so non-ASCII
+identifiers are names, not refused. Accepted limit: look-alike letters from other scripts
+(Cyrillic ``\u0456``, Greek ``\u03bf``) are not folded, so ``LOAD_F\u0456LE(`` passes.
 The standard SQL/JSON functions
 ``json_query``, ``json_value`` and ``json_exists`` are carved out. A user UDF whose name matches
 a family is refused by design; the same names used as columns or aliases (not called), or
@@ -264,26 +268,38 @@ def _denied_qualifier(name: str) -> bool:
 
 
 def _fold(name: str) -> str:
-    """NFKD, combining marks removed, casefolded: ``LOAD_F\u0130LE`` and fullwidth letters
-    compare equal to ``load_file``."""
-    return "".join(
-        c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c)
-    ).casefold()
+    """NFKD, combining marks and format characters (category Cf: soft hyphen, ZWJ, ZWNJ, ZWSP,
+    word joiner, BOM) removed, dotless ``\u0131`` read as ``i``, casefolded: ``LOAD_F\u0130LE``,
+    ``LOAD_F\u0131LE``, ``LOAD_FI\u00adLE`` and fullwidth letters compare equal to
+    ``load_file``. Limit: other-script look-alikes (Cyrillic ``\u0456``, Greek ``\u03bf``) are
+    not folded."""
+    return (
+        "".join(
+            c
+            for c in unicodedata.normalize("NFKD", name)
+            if not unicodedata.combining(c) and unicodedata.category(c) != "Cf"
+        )
+        .replace("\u0131", "i")
+        .casefold()
+    )
 
 
 def _is_name_char(t: Tok) -> bool:
-    """A non-ASCII letter, digit or combining mark the ASCII tokenizer left as punctuation."""
+    """A non-ASCII letter, digit, combining mark or format character (Cf) the ASCII tokenizer
+    left as punctuation; an invisible character never splits a name."""
     c = t.text
-    return (
-        t.kind == "punct" and len(c) == 1 and ord(c) > 127 and unicodedata.category(c)[0] in "LMN"
-    )
+    if t.kind != "punct" or len(c) != 1 or ord(c) <= 127:
+        return False
+    cat = unicodedata.category(c)
+    return cat[0] in "LMN" or cat == "Cf"
 
 
 def _merge_names(toks: list[Tok]) -> list[Tok]:
     """Keep non-ASCII letters inside one name (``gr``, ``\u00f6``, ``\u00dfe`` are one name).
     The ASCII tokenizer never emits an identifier touching another identifier or a number, so
-    such a pair only arises around a non-ASCII character."""
+    such a pair only arises around a non-ASCII character. Parts are joined once (linear)."""
     out: list[Tok] = []
+    parts: list[list[str]] = []  # the texts making up each output token
     for t in toks:
         name_char = _is_name_char(t)
         if (
@@ -292,10 +308,12 @@ def _merge_names(toks: list[Tok]) -> list[Tok]:
             and out[-1].end == t.start
             and (name_char or t.kind in ("ident", "num"))
         ):
-            out[-1] = Tok("ident", out[-1].text + t.text, out[-1].start, t.end)
+            out[-1] = Tok("ident", "", out[-1].start, t.end)
+            parts[-1].append(t.text)
         else:
             out.append(Tok("ident", t.text, t.start, t.end) if name_char else t)
-    return out
+            parts.append([t.text])
+    return [Tok(t.kind, "".join(p), t.start, t.end) for t, p in zip(out, parts, strict=True)]
 
 
 def _bracketed(toks: list[Tok], i: int) -> bool:
@@ -522,12 +540,13 @@ def check_sql(
             if key in names:
                 add(f"SG802: reads never-query table {ref.canonical()}")
         start, after = (i - 1, i + 2) if _bracketed(toks, i) else (i, i + 1)  # T-SQL ``[f](``
-        if after + 1 < len(toks) and toks[after].text == "@" and toks[after + 1].kind == "ident":
-            after += 2  # Oracle remote call ``f@link(``, ``f@link.example.com(``
+        if after + 1 < len(toks) and toks[after].text == "@":
+            # Oracle remote call ``f@link(``, ``f@"LNK"(``, ``f@link.example.com(``,
+            # ``f@lnk@inst(``: ``@`` or ``.`` then a bare or quoted name, repeated
             while (
                 after + 1 < len(toks)
-                and toks[after].text == "."
-                and toks[after + 1].kind == "ident"
+                and toks[after].text in ("@", ".")
+                and toks[after + 1].kind in ("ident", "qident")
             ):
                 after += 2
         call = (
