@@ -56,10 +56,10 @@ one-line reason, plus `· docs: <page>` when user-visible (the page has `## Know
 | S5.2 | LLM02 | A `SG804` (unexpected failure) message carries an email, a token and quoted values in `raw` mode (masked/none were already clean) | open | Task 5 |
 | S5.3 | LLM02 | Export files (`store/export.py`) are created with the process umask | open (expected: ruled out — exports are meant to be shared or committed · docs: docs/guide/security.md) | Task 5 |
 | S5.4 | LLM02 | The HTTP server's `SG810` `log.exception` writes the traceback, values included, to the operator's log | open (expected: ruled out — operator logs are trusted · docs: docs/guide/security.md) | Task 5 |
-| S6.1 | LLM04 | GitHub Actions pinned by tag (`actions/checkout@v4`, `pypa/gh-action-pypi-publish@release/v1`), not by commit SHA | open | Task 6 |
-| S6.2 | LLM04 | No dependency audit (`pip-audit`) in CI | open | Task 6 |
-| S6.3 | LLM04 | SHA pins go stale without an updater (no Dependabot config) | open | Task 6 |
-| S6.4 | LLM04 | CI `services:` container images are pinned by tag, not digest | open | Task 6 |
+| S6.1 | LLM04 | GitHub Actions pinned by tag (`actions/checkout@v4`, `pypa/gh-action-pypi-publish@release/v1`), not by commit SHA | fixed | test tests/conformance/test_workflow_pins.py::test_every_workflow_action_is_pinned_to_a_commit_sha |
+| S6.2 | LLM04 | No dependency audit (`pip-audit`) in CI | fixed | test tests/conformance/test_workflow_pins.py::test_ci_audits_the_dev_environment |
+| S6.3 | LLM04 | SHA pins go stale without an updater (no Dependabot config) | fixed | test tests/conformance/test_workflow_pins.py::test_dependabot_keeps_the_action_pins_current |
+| S6.4 | LLM04 | CI `services:` container images are pinned by tag, not digest | ruled out | service images run only in the integration job, which has no secrets and no publish rights: a moved tag can break a test run, not leak or publish |
 
 ## Tasks
 

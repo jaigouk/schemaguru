@@ -122,11 +122,22 @@ to those tables.
   under that name: renaming it would remove a released name. It returns a specific reason a
   rendered literal is refused (today the zone-less Databricks timestamp), or `None`.
 
+- There is no dependency lock file yet: `pip-audit` audits what the version ranges in
+  `pyproject.toml` resolve to on the day of the run, and Dependabot does not track Python
+  dependencies.
+
 ## Server mode
 
 Bearer tokens of at least 16 characters, compared in constant time, never logged or echoed;
 roles `reader` and `admin`; localhost binding by default; internal errors are logged, not
 returned. See [Server mode](server.md).
+
+## Supply chain
+
+Every action in `.github/workflows` is pinned to a commit SHA with its release tag as a comment,
+so a moved tag cannot change what CI runs; a `docker://` action must be pinned by digest.
+Dependabot (`github-actions`, weekly) proposes pin updates, and a `pip-audit` job audits the dev
+dependencies on every CI run. A conformance test refuses a tag-pinned `uses:`.
 
 ## Reporting a vulnerability
 

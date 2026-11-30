@@ -184,3 +184,11 @@ server traceback logging).
 How to apply: SG804 text never uses raw mode. The guard judges a call on all its name parts with
 brackets and quotes stripped. New rows go into the ledger before the lane that closes them is
 reviewed, so reviewers check against the real task text.
+
+## 2026-11-30 - Workflow actions are pinned by commit SHA
+Why: a tag or branch (`@v4`, `release/v1`) can be moved to new code; CI and the PyPI publish run
+whatever it points to (OWASP LLM04).
+How to apply: every `uses:` is a full lowercase 40-hex commit SHA plus a trailing `# vX.Y.Z` tag
+comment (resolve annotated tags to the commit, `^{}`); `docker://` refs are digest-pinned; `./`
+local actions are exempt. Dependabot updates them. Enforced by
+`tests/conformance/test_workflow_pins.py`.

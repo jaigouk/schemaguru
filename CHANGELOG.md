@@ -15,6 +15,9 @@ All notable changes to this project are documented here. The format follows
 - `sg.guard.check_sql` refuses DuckDB `json_execute_serialized_sql` (runs a SELECT given as text,
   which reached a `never_query` table through `concat()`), `sniff_csv`, `parquet_schema`,
   `parquet_bloom_probe` and the spatial `st_read*` family (read files by path).
+- CI pins every GitHub Action to a full commit SHA (tag kept as a comment), including the PyPI
+  publish action, which was on a branch; Dependabot proposes pin updates weekly (OWASP LLM04).
+- CI runs `pip-audit` on the dev environment (non-blocking until its first run is triaged).
 
 ### Documentation
 - Security: DuckDB has no roles; open the agent's connection with `enable_external_access=False`
