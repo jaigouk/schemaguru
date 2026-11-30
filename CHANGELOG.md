@@ -27,6 +27,20 @@ All notable changes to this project are documented here. The format follows
   bracket-quoted calls (`[sys].[fn_get_audit_file](`, which bypassed every denied family), Oracle
   remote calls (`pkg.fn@link(`, quoted or chained links), and names spelled with accented,
   fullwidth, dotless or invisible characters (`LOAD_FİLE`).
+- Overlay YAML aliases are capped per file (8 MiB of expanded text, 262,144 expanded nodes): a
+  50 KB "alias bomb" produced a 100 MB fact, and a 176 KB file a million diagnostics; such a file
+  is now skipped with the new `SG216`. Overlay column lookups, waivers and dbt column lookups run
+  in linear time (a small file could take minutes); more than 1000 distinct glob waivers in one
+  file are skipped (`SG208`) (OWASP LLM06).
+- dbt manifests over 512 MiB are refused unread, and a deeply nested manifest is `SG209` instead
+  of a `RecursionError` out of `import_dbt` / `apply_dbt`.
+- Overlay files and dbt manifests must be regular files, checked on the open descriptor: a FIFO or
+  device (or a symlink to one) is refused instead of hanging the load.
+- The MCP resource `schema://tables/{ref}` refuses refs that decode to control characters, so a
+  percent-encoded line break can no longer forge a line in the error's `data.uri`.
+- Bidi override and isolate characters (U+202A–U+202E, U+2066–U+2069) are treated as control
+  characters: names holding them are not crawled (`SG111`), free text is confined to one line, and
+  `schema://tables/` refs holding them are refused (OWASP LLM01).
 - The SQLite store is created with mode `0600` (its WAL/SHM files follow), including the target
   of a store path that is a dangling symlink; an existing store file other users can read is left
   as it is and reported as `SG707`. A `~/...` store path now expands to the home directory
