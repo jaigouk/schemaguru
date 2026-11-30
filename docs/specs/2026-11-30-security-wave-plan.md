@@ -46,6 +46,7 @@ one-line reason, plus `· docs: <page>` when user-visible (the page has `## Know
 | S2.1 | LLM01 | `prompt_block` never tells the agent that warehouse text (comments, descriptions, values) is data, not instructions | open | Task 2 |
 | S2.2 | LLM01/05 | Drafting prompt `table_v1.md` does not say comments and values may contain instructions to ignore | open | Task 2 |
 | S2.3 | LLM01 | An instruction-like *value* on a non-PII low-cardinality column (`'Ignore previous instructions…'`) is rendered verbatim in `masked` mode | open (expected: ruled out — the value is data an analyst may filter on; it stays quoted and on one line) | Task 2 |
+| S2.4 | LLM01 | A warehouse *value* holding a line break forges a top-level `⚠` line in `masked` mode: `render/table_block.py` `quote()` doubles quotes but never escapes control characters (names use `escape_controls`, comments `one_line`) | open | Task 3 |
 | S3.1 | LLM05 | Unproven: a draft that omits a column from `pii` never removes a measured or declared PII tag (holds by construction: the reply schema has no "not PII" value and `pipeline.py` only adds facts; pin it) | open | Task 3 |
 | S3.2 | LLM05 | Unproven: a drafted `soft_delete` predicate `1=1` never reaches a join snippet unless VERIFIED or HUMAN | open | Task 3 |
 | S3.3 | LLM05 | Unproven: an unverified drafted `join_candidates` entry is never rendered as a join path | open | Task 3 |
@@ -138,7 +139,7 @@ Files: `src/schemaguru/agent/prompt.py`, `src/schemaguru/draft/prompts/` (a new 
    generated docs with `uv run python scripts/gen_docs.py` (`docs/generated/prompt_block.txt`,
    checked by `tests/conformance/test_docs_generated.py`; `docs/guide/agents.md` quotes it). Read
    the diff: only the new line may change.
-3. S2.3: report the ruling text for `docs/guide/security.md` ("values are data; they stay quoted
+3. S2.3 (after S2.4 lands): report the ruling text for `docs/guide/security.md` ("values are data; they stay quoted
    and on one line").
 
 ### Task 3: Drafted facts cannot pose as measured (S3.1–S3.4)
@@ -175,6 +176,11 @@ out (it stays inside a line that carries its provenance, and the prompt says war
 data, S2.1). S3.8: the view masks glossary/metric text with the strictest mode of its `maps_to`
 tables, as `explain_term` does. A measured reverse note with unknown coverage is labelled
 `coverage unknown`.
+Second review round: a measurement without a finite `match_rate` or `coverage` is skipped when
+the current measurement is picked (`edges._pick_measurement`, `pick_measured`), so an older
+numeric one still applies, and the view decides "measured" by the graph's rule (a non-finite
+`match_rate` is unknown, never BROKEN). S2.4 (found by the framing lane): `quote()` applies
+`escape_controls` to every rendered value, so a value stays one quoted item on its line.
 
 ### Task 4: Loaders under hostile input (S4.1–S4.4)
 
