@@ -149,3 +149,42 @@ def test_tilde_path_lands_under_home(tmp_path: Path, monkeypatch: pytest.MonkeyP
         assert r.table(tref("orders")) is not None
     finally:
         r.close()
+
+
+@posix
+def test_dangling_symlink_store_target_is_created_0600(tmp_path: Path) -> None:
+    target, link = tmp_path / "real" / "s.db", tmp_path / "s.db"
+    target.parent.mkdir()
+    link.symlink_to(target)
+    s = SQLiteStore(link)
+    try:
+        assert codes(s) == []
+    finally:
+        s.close()
+    assert mode(target) == 0o600 and link.is_symlink()
+
+
+@posix
+def test_symlink_to_existing_0644_store_is_left_and_reported_sg707(tmp_path: Path) -> None:
+    target, link = tmp_path / "real.db", tmp_path / "s.db"
+    made_0644(target)
+    link.symlink_to(target)
+    s = SQLiteStore(link)
+    try:
+        assert codes(s) == ["SG707"] and s.table(tref("orders")) is not None
+    finally:
+        s.close()
+    assert mode(target) == 0o644
+
+
+@posix
+def test_existing_empty_0644_file_is_reported_sg707_and_left(tmp_path: Path) -> None:
+    p = tmp_path / "s.db"
+    p.touch()
+    os.chmod(p, 0o644)
+    s = SQLiteStore(p)
+    try:
+        assert codes(s) == ["SG707"]
+    finally:
+        s.close()
+    assert mode(p) == 0o644

@@ -84,11 +84,20 @@ def _like(token: str) -> str:
 def _create_private(path: str) -> bool:
     """Create ``path`` empty with mode ``0600`` (SQLite gives its WAL/SHM/journal files the
     same mode); False if it already exists. ``O_EXCL`` never truncates a store nor follows a
-    symlink; the umask can only remove bits, so no ``os.umask`` call (process-global)."""
+    symlink; the umask can only remove bits, so no ``os.umask`` call (process-global).
+
+    A dangling symlink would make ``O_EXCL`` fail and ``sqlite3.connect`` create its target
+    with the umask mode, so the target is created here instead, ``0600`` likewise."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     try:
-        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        os.close(os.open(path, flags, 0o600))
     except FileExistsError:
-        return False
+        if not os.path.islink(path) or os.path.exists(path):
+            return False
+        try:  # dangling: the library creates the target
+            os.close(os.open(os.path.realpath(path), flags, 0o600))
+        except OSError:  # raced into existence, or no parent: SQLite reports as before
+            return False
     return True
 
 
