@@ -30,6 +30,7 @@ from typing import Any, cast
 
 from schemaguru._util.hashing import canonical_json
 from schemaguru._util.redact import scrub_text
+from schemaguru._util.text import one_line
 from schemaguru.agent.tools import ToolHost, check_spec, tool_definitions
 from schemaguru.errors import (
     STORE_MISCONFIGURED,
@@ -164,6 +165,8 @@ def _json_safe(obj: Any) -> Any:
 
 
 def _free(text: str, mode: str) -> str:
+    """Free text on one line (it cannot forge result lines), masked unless values are raw."""
+    text = one_line(text)
     return text if mode == "raw" else mask_free_text(text)[0]
 
 

@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from schemaguru._util.hashing import stable_hash
+from schemaguru._util.text import one_line
 from schemaguru._util.timeutil import require_aware
 from schemaguru._util.tokens import CharTokenCounter, TokenCounter
 from schemaguru.config import Config
@@ -262,8 +263,10 @@ class ViewRenderer:
         return str(ValuePolicy.for_table(table, self.cfg.sampling))
 
     def _free(self, text: str, table: ObjectRef | None = None) -> str:
-        """Free text masked under the policy (shapes and embedded names, never identifiers)."""
+        """Free text masked under the policy (shapes and embedded names, never identifiers);
+        always one line, so a glossary definition cannot forge view lines (LLM01)."""
         self._last_hits = 0
+        text = one_line(text)
         if self._mode(table) == "raw":
             return text
         masked, self._last_hits = mask_free_text(text)

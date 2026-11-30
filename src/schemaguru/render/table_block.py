@@ -853,7 +853,14 @@ class _Analyser:
                 cov = None if m is None else m.value.get("coverage")
                 src = ", ".join(qname(c) for c in join.left)
                 text = f"← {src}"
-                if m is not None and isinstance(cov, (int, float)):
+                if m is None:
+                    # the forward side's label: a draft says so, a failed fact says nothing
+                    p = eff.primary
+                    if p is None or p.status is _S.ERROR:
+                        continue
+                    self.used.append(p)
+                    text += f" ({self.unmeasured_how(eff, p)}){tag(p)}"
+                elif isinstance(cov, (int, float)):
                     # a measured number always says how it is known (spec 2 G6); a sampled
                     # one says so inside join_number
                     sampled = m.status is _S.ESTIMATED or method_class(m.method) == "sampled"
@@ -890,6 +897,15 @@ class _Analyser:
             else:
                 self.a.table_lines.append((LITE_UP, f"({lcols}) {text}"))
 
+    def unmeasured_how(self, eff: Effective, p: Fact) -> str:
+        """How a join with no usable measurement is known (both directions say the same)."""
+        u = _unmeasurable(eff)
+        if u is not None:
+            return f"unmeasurable: {self.reason(u)}"
+        if p.provenance is _P.DRAFTED:
+            return "candidate, not measured"
+        return f"{phrase(p)}, not measured"
+
     def outgoing(self, eff: Effective, join: JoinRef) -> None:
         g = self.cfg.graph
         target = ", ".join(qname(c) for c in join.right)
@@ -904,13 +920,7 @@ class _Analyser:
             p = eff.primary
             if p is None or p.status is _S.ERROR:
                 return
-            u = _unmeasurable(eff)
-            if u is not None:
-                how = f"unmeasurable: {self.reason(u)}"
-            elif p.provenance is _P.DRAFTED:
-                how = "candidate, not measured"
-            else:
-                how = f"{phrase(p)}, not measured"
+            how = self.unmeasured_how(eff, p)
             self.used.append(p)
             text = f"→ {target}{cast} ({how}){tag(p)}"
             self.a.keys.append(f"{lead} → {target} ({how}){tag(p)}")
