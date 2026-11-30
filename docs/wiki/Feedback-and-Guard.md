@@ -93,14 +93,20 @@ What it checks: one statement; it must start with `SELECT` or `WITH`; no DML/DDL
 (checked after removing comments and string literals, so `LIKE '%@example.com'` is fine); at
 most 100,000 characters; no never-query table; no function that runs SQL from text or reads
 files, URLs or other databases (`read_*`, `query_*`, `dblink*`, `*_scan`, `pg_read_file`,
-`getenv`, ...); no file or URL used as a table (`FROM '/etc/passwd'`, a path-like quoted
-identifier).
+`getenv`, `load_file`, `pg_ls_*`, `lo_*`, `fn_get_audit_file`, `infer_schema`, ...); no function
+that changes server or session state (`nextval`, `setval`, `set_config`, advisory locks,
+`pg_terminate_backend`, `get_lock`, ...); no Oracle package that runs SQL by text or reaches the
+network (`dbms_xmlgen`, `dbms_sql`, `utl_*`, `*uritype`); no file, URL or Snowflake stage used as
+a table (`FROM '/etc/passwd'`, a path-like quoted identifier, `FROM @stage/file.csv`). Every part
+of a call's name counts, bracketed, quoted or qualified, Oracle remote calls (`pkg.fn@link(`)
+included, and names are compared after folding accents, fullwidth forms and invisible
+characters (not look-alike letters from other scripts).
 
 ### What it is not
 
-- **Not a sandbox.** It is a best-effort deny-list over text. It does not stop expensive or
-  side-effecting read-only constructs (`pg_sleep`, huge scans), and an unlisted vendor function
-  passes. **Run agent SQL under a read-only warehouse role with resource limits**; the guard is an
+- **Not a sandbox.** It is a best-effort deny-list over text. It does not bound cost
+  (`pg_sleep`, huge scans, cross joins), it lets the sequence pseudo-column `seq.NEXTVAL` and
+  `txid_current()` through, and an unlisted vendor function passes. **Run agent SQL under a read-only warehouse role with resource limits**; the guard is an
   extra layer in front of that, not a replacement.
 - **Not dialect-specific.** SQL is lexed under several dialect conventions at once (`#` and `//`
   comments, `$tag$` strings, triple quotes, `[ident]`, backslash escapes...), and anything whose

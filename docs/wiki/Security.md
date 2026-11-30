@@ -51,7 +51,7 @@ between dialects. It also refuses functions that change server or session state 
 `set_config`, advisory locks, ...), a Snowflake stage (`@stage/file.csv`) as a table, and Oracle
 packages that run SQL by text or reach the network, however the name is bracketed, quoted or
 qualified, including remote calls (`pkg.fn@link(`) and confusable spellings (accents, fullwidth
-forms, invisible characters). It still does **not** bound cost (`pg_sleep` or a large cross join
+forms, invisible characters; look-alike letters from other scripts are not folded). It still does **not** bound cost (`pg_sleep` or a large cross join
 passes), and an unlisted vendor function passes. It is an extra layer, never the only one: run
 agent SQL under a read-only role with a statement timeout. See [[Feedback-and-Guard]] and the
 [security guide](https://github.com/rupakc/schemaguru/blob/main/docs/guide/security.md) for the

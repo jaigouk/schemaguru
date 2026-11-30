@@ -49,7 +49,7 @@ one-line reason, plus `· docs: <page>` when user-visible (the page has `## Know
 | S2.4 | LLM01 | A warehouse *value* holding a line break forges a top-level `⚠` line in `masked` mode: `render/table_block.py` `quote()` doubles quotes but never escapes control characters (names use `escape_controls`, comments `one_line`) | fixed | test tests/unit/draft/test_adversarial.py::test_s2_4_value_with_a_line_break_forges_no_line |
 | S3.1 | LLM05 | Unproven: a draft that omits a column from `pii` never removes a measured or declared PII tag (holds by construction: the reply schema has no "not PII" value and `pipeline.py` only adds facts; pin it) | already fixed | commit 6a1d61f · test tests/unit/draft/test_adversarial.py::test_s3_1_draft_omitting_pii_keeps_measured_tag |
 | S3.2 | LLM05 | Unproven: a drafted `soft_delete` predicate `1=1` never reaches a join snippet unless VERIFIED or HUMAN | already fixed | commit 6a1d61f · test tests/unit/draft/test_adversarial.py::test_s3_2_drafted_soft_delete_never_in_snippet |
-| S3.3 | LLM05 | Unproven: an unverified drafted `join_candidates` entry is never rendered as a join path | fixed | test tests/unit/draft/test_adversarial.py::test_s3_3_reverse_join_note_tagged |
+| S3.3 | LLM05 | Unproven: an unverified drafted `join_candidates` entry is never rendered as a join path | fixed | test tests/unit/draft/test_adversarial.py::test_s3_3_drafted_join_not_a_path |
 | S3.4 | LLM05 | Unproven: a drafted description or pitfall holding a line break, `⚠` or `(measured …)` text cannot pass as measured | already fixed | commit 6a1d61f · test tests/unit/draft/test_adversarial.py::test_s3_4_drafted_text_one_line_and_tagged |
 | S3.5 | LLM01/05 | A glossary definition (drafted or not) keeps its line breaks in `explain_term` and `context`, so it forges a top-level `⚠ (measured …)` line: `render/view.py` `ViewBuilder._free` and `agent/dispatch.py` `_free` mask but never `one_line` | fixed | test tests/unit/draft/test_adversarial.py::test_s3_5_drafted_glossary_one_line |
 | S3.6 | LLM02 | The free-text card detector (`pii/sweep.py`) matches digit groups greedily and never trims to a Luhn-valid window, so a card next to another number (`qty 12 4111 1111 1111 1111`, or across a line break once text is one-lined) is left unmasked | fixed | test tests/unit/pii/test_sweep.py::test_s3_6_phone_list_shows_no_digit_fragment |
@@ -230,6 +230,10 @@ guard.
    read at most cap + 1 bytes (S4.5); `_util/text.py` treats bidi overrides and isolates as
    controls (S4.6), which also covers `one_line`, the crawl's `SG111` and `resource_ref`.
 
+7. Scope added in the review rounds: overlay waivers match in linear time (exact subjects are a
+   set lookup, each distinct glob compiled once) and more than 1000 distinct glob waivers per file
+   are skipped (`SG208`); a deeply nested manifest is `SG209`, not a `RecursionError`.
+
 ### Task 5: Data at rest and in errors (S5.1–S5.2)
 
 Files: `src/schemaguru/store/sqlite.py` (file created at `:104`), `src/schemaguru/agent/dispatch.py`
@@ -252,6 +256,9 @@ Files: `src/schemaguru/store/sqlite.py` (file created at `:104`), `src/schemagur
 3. S5.1 also: the path is `expanduser`-ed once (a `~/…` store used to fail to open). S5.3, S5.4:
    report Known limits lines.
 
+3. Scope added in the review rounds: the target of a dangling-symlink store path is created
+   `0600` too; `SG707` is also checked on `readonly=True` opens (it only warns).
+
 ### Task 6: Supply chain (S6.1–S6.2)
 
 Files: `.github/workflows/*.yml` (all six), `.github/dependabot.yml` (new, S6.3:
@@ -262,7 +269,8 @@ lock file; make the `pip-audit` job blocking after triage of its first run.
 
 1. Red: every `uses:` in every workflow matches `@[0-9a-f]{40}` (the tag as a trailing comment),
    `pypa/gh-action-pypi-publish` included. Resolve SHAs with `gh api` / `git ls-remote`.
-2. Add a `pip-audit` job to `ci.yml`: `pip install -e ".[dev]" pip-audit && pip-audit`, with
+2. Add a `pip-audit` job to `ci.yml`: `pip install -e ".[dev]" pip-audit && pip-audit --skip-editable` (the editable package is this
+   checkout, not the PyPI release of the same name), with
    `continue-on-error: true` on the first run; report a follow-up note "make blocking after
    triage". Negative control in the test: a `uses: ./local-action` (no `@`) is allowed.
 

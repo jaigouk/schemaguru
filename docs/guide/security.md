@@ -167,7 +167,9 @@ to those tables.
 - `literal_refusal` in `schemaguru.catalog.executor` is a public name since 0.1.1 and stays
   under that name: renaming it would remove a released name. It returns a specific reason a
   rendered literal is refused (today the zone-less Databricks timestamp), or `None`.
-
+- A value that reads like an instruction on a column that is not personal is shown as stored,
+  as one quoted item on its line: it is data an analyst may filter on. The prompt block tells
+  the agent that warehouse text is data; set `llm_values: none` for a column it should not read.
 - Export files (`store export`) are created with the process umask: they are meant to be shared
   or committed. Write them to a restricted directory if they must stay private.
 - On an unhandled error, the HTTP server logs the full traceback (`SG810`), which can include
