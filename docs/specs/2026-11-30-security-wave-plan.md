@@ -41,6 +41,8 @@ one-line reason, plus `· docs: <page>` when user-visible (the page has `## Know
 | S1.8 | LLM06 | Resource-heavy reads pass (`pg_sleep(1e9)`, ClickHouse `numbers(1e12)`, cross joins) | open (expected: ruled out · docs: docs/guide/security.md) | Task 1 |
 | S1.9 | LLM10 | T-SQL bracket-quoted calls (`[sys].[fn_get_audit_file](…)`) bypass every function family: the guard judges only the token directly before `(` | open | Task 1 |
 | S1.10 | LLM10 | Inventory extension, same families: Snowflake `directory`, `get_presigned_url`, `build_*_file_url`, `get_stage_location`, `get_absolute_path`, `get_relative_path`; Oracle `bfilename`, qualifiers `dbms_sql`, `dbms_ldap`; T-SQL `fn_trace_gettable`; Postgres `pg_switch_wal`, `pg_create_restore_point`, `pg_stat_reset*`, `pg_notify`, replication-slot functions | open | Task 1 |
+| S1.11 | LLM10 | Oracle remote-call syntax `pkg.fn@dblink(` is not seen as a call, so `dbms_xmlgen.getxml@lnk(…)` and `utl_http.request@lnk(…)` pass | open | Task 1 |
+| S1.12 | LLM10 | Non-ASCII letters split a name in the tokenizer (`LOAD_FİLE`, `LOAD_FÍLE`), so a denied name spelled with a confusable letter is not matched | open | Task 1 |
 | S2.1 | LLM01 | `prompt_block` never tells the agent that warehouse text (comments, descriptions, values) is data, not instructions | open | Task 2 |
 | S2.2 | LLM01/05 | Drafting prompt `table_v1.md` does not say comments and values may contain instructions to ignore | open | Task 2 |
 | S2.3 | LLM01 | An instruction-like *value* on a non-PII low-cardinality column (`'Ignore previous instructions…'`) is rendered verbatim in `masked` mode | open (expected: ruled out — the value is data an analyst may filter on; it stays quoted and on one line) | Task 2 |
@@ -102,7 +104,16 @@ Files: `src/schemaguru/guard.py`, `tests/unit/test_guard.py`.
    inside `EXTRACT(`/`TRIM(`/`SUBSTRING(`/`OVERLAY(`; T-SQL `FROM @t` and the `seq.NEXTVAL`
    pseudo-column (no parentheses, still allowed) get Known limits lines. S1.7 reason text:
    "changes server state" (SG801).
-6. Update the module docstring's family list, and its paragraph at `guard.py:19-20` (it says the
+6. Review round (S1.10, S1.11, S1.12): treat `name @ ident (` as a call; `replication_slot` by
+   substring and `pg_replication_origin_` by prefix (covers `pg_copy_*_replication_slot`); `*uritype`
+   by suffix (`xdburitype`); qualifiers `urifactory`, `dbms_xslprocessor`, `dbms_pipe`; T-SQL
+   `dm_os_enumerate_filesystem`, `fn_dump_dblog`; Postgres adminpack `pg_file_*`,
+   `pg_logical_emit_message`, `pg_promote`; MySQL `get_lock`, `release_lock`, `release_all_locks`;
+   Snowflake `to_file`. Names are compared after NFKD folding with combining marks removed, and the
+   tokenizer keeps non-ASCII letters inside one name (no refusal of non-ASCII identifiers). The
+   `DISTINCT FROM` exemption requires `IS [NOT] DISTINCT FROM`; an exempt FROM never opens a FROM
+   list (`a IS DISTINCT FROM b, @p AS q` passes). `txid_current()` stays allowed (Known limits).
+7. Update the module docstring's family list, and its paragraph at `guard.py:19-20` (it says the
    guard does not stop side-effecting constructs: after S1.7 it stops the listed state changers;
    resource-heavy ones stay the role's job). Report the security guide's new refusal-list lines.
 
