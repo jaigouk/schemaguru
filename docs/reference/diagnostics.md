@@ -29,6 +29,7 @@ Generated from `schemaguru.diagnostics.CODES`; a test asserts the two agree.
 | SG213 | a lineage ignore entry in an overlay matches no parsed link (the view was redefined, or the list is not exactly the parsed one); it hides nothing |
 | SG214 | the dbt manifest has no compiled_code (run `dbt compile`): only table-level lineage was imported |
 | SG215 | two dbt nodes write one relation with the same inputs but different details (for example another transform); the first by node id is kept |
+| SG216 | an overlay file's YAML aliases expand past the cap; the file is not loaded |
 | SG301 | probe over the per-probe byte budget was not run (fact ERROR over_budget) |
 | SG302 | total measurement budget exhausted; the remaining tables stay queued |
 | SG303 | a measurement probe failed (fact ERROR for that subject only) |
