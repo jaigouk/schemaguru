@@ -50,7 +50,7 @@ from schemaguru.overlays.schema import GLOBAL_SUBJECT
 from schemaguru.pii import mask_free_text
 from schemaguru.store.protocol import Store
 
-PROMPT_NAME = "table_v1.md"
+PROMPT_NAME = "table_v2.md"  # table_v1.md stays to reproduce older drafts
 SMALL_TABLE_COLUMNS = 5
 BATCH_SIZE = 8
 CHARS_PER_TOKEN = 4  # charge estimate for providers that report no usage
