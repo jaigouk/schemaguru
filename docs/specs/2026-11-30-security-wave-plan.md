@@ -39,6 +39,8 @@ one-line reason, plus `· docs: <page>` when user-visible (the page has `## Know
 | S1.6 | LLM10 | Snowflake stage reads pass: `FROM @stage/file.csv`, `INFER_SCHEMA(LOCATION=>'@stage')`, `system$*` | open | Task 1 |
 | S1.7 | LLM03 | State-changing functions pass a "read-only" `SELECT`: `nextval`, `setval`, `set_config`, `pg_terminate_backend`, `pg_cancel_backend`, `pg_advisory_lock*` | open | Task 1 |
 | S1.8 | LLM06 | Resource-heavy reads pass (`pg_sleep(1e9)`, ClickHouse `numbers(1e12)`, cross joins) | open (expected: ruled out · docs: docs/guide/security.md) | Task 1 |
+| S1.9 | LLM10 | T-SQL bracket-quoted calls (`[sys].[fn_get_audit_file](…)`) bypass every function family: the guard judges only the token directly before `(` | open | Task 1 |
+| S1.10 | LLM10 | Inventory extension, same families: Snowflake `directory`, `get_presigned_url`, `build_*_file_url`, `get_stage_location`, `get_absolute_path`, `get_relative_path`; Oracle `bfilename`, qualifiers `dbms_sql`, `dbms_ldap`; T-SQL `fn_trace_gettable`; Postgres `pg_switch_wal`, `pg_create_restore_point`, `pg_stat_reset*`, `pg_notify`, replication-slot functions | open | Task 1 |
 | S2.1 | LLM01 | `prompt_block` never tells the agent that warehouse text (comments, descriptions, values) is data, not instructions | open | Task 2 |
 | S2.2 | LLM01/05 | Drafting prompt `table_v1.md` does not say comments and values may contain instructions to ignore | open | Task 2 |
 | S2.3 | LLM01 | An instruction-like *value* on a non-PII low-cardinality column (`'Ignore previous instructions…'`) is rendered verbatim in `masked` mode | open (expected: ruled out — the value is data an analyst may filter on; it stays quoted and on one line) | Task 2 |
@@ -51,9 +53,13 @@ one-line reason, plus `· docs: <page>` when user-visible (the page has `## Know
 | S4.3 | LLM06 | `feedback` intake: SQL and error text length before the classifiers' regexes | open (expected: already fixed — `feedback/classifiers.py:432` cuts to `_MAX_SQL`/`_MAX_ERROR`) | Task 4 |
 | S4.4 | LLM06 | MCP `schema://tables/{ref}`: percent-encoded control characters, `..`, oversized refs | open (length and `..` expected already fixed; controls open) | Task 4 |
 | S5.1 | LLM02 | The SQLite store is created `0644` (readable by every local user); it holds statistics and low-cardinality values | open | Task 5 |
-| S5.2 | LLM02 | Unproven: a `SG804` (unexpected failure) message never carries a value, a connection URL or a token | open (expected: already fixed in masked/none; URL credentials scrubbed in every mode; raw keeps values by design) | Task 5 |
+| S5.2 | LLM02 | A `SG804` (unexpected failure) message carries an email, a token and quoted values in `raw` mode (masked/none were already clean) | open | Task 5 |
+| S5.3 | LLM02 | Export files (`store/export.py`) are created with the process umask | open (expected: ruled out — exports are meant to be shared or committed · docs: docs/guide/security.md) | Task 5 |
+| S5.4 | LLM02 | The HTTP server's `SG810` `log.exception` writes the traceback, values included, to the operator's log | open (expected: ruled out — operator logs are trusted · docs: docs/guide/security.md) | Task 5 |
 | S6.1 | LLM04 | GitHub Actions pinned by tag (`actions/checkout@v4`, `pypa/gh-action-pypi-publish@release/v1`), not by commit SHA | open | Task 6 |
 | S6.2 | LLM04 | No dependency audit (`pip-audit`) in CI | open | Task 6 |
+| S6.3 | LLM04 | SHA pins go stale without an updater (no Dependabot config) | open | Task 6 |
+| S6.4 | LLM04 | CI `services:` container images are pinned by tag, not digest | open | Task 6 |
 
 ## Tasks
 
@@ -90,7 +96,13 @@ Files: `src/schemaguru/guard.py`, `tests/unit/test_guard.py`.
    `ARRAY_AGG`; a column called `utl_status`; `lo` and `load` as plain columns.
 4. S1.8: decide `ruled out` (cost is the role's statement timeout; wave 1 documented it) unless a
    deny is free of false positives.
-5. Update the module docstring's family list, and its paragraph at `guard.py:19-20` (it says the
+5. S1.9: collect every name part, brackets and quotes stripped, before judging a call. S1.10:
+   `pg_ls_`, `pg_try_advisory_`, `pg_stat_reset`, `pg_logical_slot_` prefixes; `dbms_random`,
+   `dbms_lob` stay allowed. The `@` FROM rule exempts only `DISTINCT FROM` and `FROM` directly
+   inside `EXTRACT(`/`TRIM(`/`SUBSTRING(`/`OVERLAY(`; T-SQL `FROM @t` and the `seq.NEXTVAL`
+   pseudo-column (no parentheses, still allowed) get Known limits lines. S1.7 reason text:
+   "changes server state" (SG801).
+6. Update the module docstring's family list, and its paragraph at `guard.py:19-20` (it says the
    guard does not stop side-effecting constructs: after S1.7 it stops the listed state changers;
    resource-heavy ones stay the role's job). Report the security guide's new refusal-list lines.
 
@@ -167,12 +179,20 @@ Files: `src/schemaguru/store/sqlite.py` (file created at `:104`), `src/schemagur
 2. S5.2: SG804 comes from `agent/dispatch.py:536` via `error_text` (`:106-123`): masked/none
    apply `scrub_text` then `mask_free_text`; raw applies `scrub_text` only. Pin: a tool exception
    holding `postgresql://u:pw@h/db`, an email and a 32-hex token yields SG804 text with none of
-   them in masked and none mode, and no `u:pw` in raw. Expected `already fixed`; raw keeping the
-   email/hex is by design ("raw opts into values, never into secrets"), report a Known limits line.
+   them in masked and none mode, and no `u:pw` in raw. Ruling (Phase A showed raw leaks the email,
+   the hex token and quoted values): **SG804 is never raw** — `error_text(..., allow_raw=False)` on
+   the SG804 branch only; SG803, server and MCP unchanged. Raw opts into data values, never into
+   the text of unexpected exceptions.
+3. S5.1 also: the path is `expanduser`-ed once (a `~/…` store used to fail to open). S5.3, S5.4:
+   report Known limits lines.
 
 ### Task 6: Supply chain (S6.1–S6.2)
 
-Files: `.github/workflows/*.yml` (all six), `tests/conformance/test_workflow_pins.py` (new).
+Files: `.github/workflows/*.yml` (all six), `.github/dependabot.yml` (new, S6.3:
+`github-actions` weekly, no pip ecosystem — there is no lock file),
+`tests/conformance/test_workflow_pins.py` (new), `tests/unit/test_bench_workflow.py`.
+`docker://` refs must be digest-pinned (`@sha256:`). Follow-ups outside the ledger: a dependency
+lock file; make the `pip-audit` job blocking after triage of its first run.
 
 1. Red: every `uses:` in every workflow matches `@[0-9a-f]{40}` (the tag as a trailing comment),
    `pypa/gh-action-pypi-publish` included. Resolve SHAs with `gh api` / `git ls-remote`.

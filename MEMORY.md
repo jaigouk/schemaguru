@@ -176,3 +176,11 @@ name part, unquoted and casefolded. Diagnostic codes are registered only when a 
 them (the registry is checked against the source); a size cap on a file that already has an
 "unreadable" code reuses that code. Hostile-draft tests use a schema-valid reply, `verify=False`,
 and also assert the reply was accepted.
+
+## 2026-11-30 - Wave 2 rows added during the lanes
+Why: Phase A reproductions found holes the plan did not list (T-SQL bracket calls bypassing every
+guard family; SG804 raw-mode leak; unpinned updater) and two surfaces to rule on (export file mode,
+server traceback logging).
+How to apply: SG804 text never uses raw mode. The guard judges a call on all its name parts with
+brackets and quotes stripped. New rows go into the ledger before the lane that closes them is
+reviewed, so reviewers check against the real task text.
