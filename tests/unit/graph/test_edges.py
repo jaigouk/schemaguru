@@ -48,6 +48,44 @@ def test_nan_and_inf_are_unmeasured() -> None:
     assert len(only_cov) == 1 and only_cov[0].value["coverage"] is None
 
 
+def _older_sample(f: Fact) -> Fact:
+    """An older sampled measurement. One exact JOIN measurement replaces the last (one fact id
+    per method class), so an older number coexists with a newer exact one only as a sample."""
+    from dataclasses import replace
+    from datetime import timedelta
+
+    assert f.observed_at is not None
+    return replace(f, observed_at=f.observed_at - timedelta(days=5))
+
+
+def test_numberless_measurement_never_hides_an_older_broken_one() -> None:
+    """A newer measurement without numbers (NaN or missing rates) is skipped, as UNMEASURABLE
+    is, so the older numeric measurement still refuses the join, unmeasured routes included."""
+    jr, jf = SHOP_JOINS["payments->orders"]
+    old = _older_sample(measured(jr, join_value(jf, match_rate=0.01), sampled=True))
+    for rates in (
+        {"match_rate": math.nan, "coverage": math.nan},
+        {"match_rate": None, "coverage": None},
+    ):
+        new = measured(jr, join_value(jf, **rates))
+        assert len(effective([old, new])[("JOIN", jr.identity_key())].all) == 2
+        for cfg in (GraphConfig(), GraphConfig(include_unmeasured=True)):
+            assert build_edges(effective([old, new]), cfg=cfg) == [], (rates, cfg)
+
+
+def test_numberless_measurement_control_older_ok_still_applies_and_coverage_counts() -> None:
+    jr, jf = SHOP_JOINS["payments->orders"]
+    old = _older_sample(measured(jr, join_value(jf, match_rate=0.99), sampled=True))
+    new = measured(jr, join_value(jf, match_rate=math.nan, coverage=math.nan))
+    [edge] = build_edges(effective([old, new]))
+    assert edge.measured and edge.estimated and edge.verdict == "OK" and edge.fact_id == old.id
+    # a newer measurement with a coverage is a measurement: it is picked (unknown match rate)
+    cov = measured(jr, join_value(jf, match_rate=math.nan, coverage=0.5))
+    assert build_edges(effective([old, cov])) == []
+    [cand] = build_edges(effective([old, cov]), cfg=GraphConfig(include_unmeasured=True))
+    assert not cand.measured and cand.verdict is None
+
+
 def test_unmeasured_candidate_only_when_included() -> None:
     jr, _ = SHOP_JOINS["payments->orders"]
     declared = Fact.make(

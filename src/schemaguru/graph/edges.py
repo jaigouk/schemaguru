@@ -60,6 +60,25 @@ def join_drafted(facts: Iterable[Fact]) -> bool:
     return draft and not backed
 
 
+def _no_number(x: object) -> bool:
+    return x is None or (isinstance(x, float) and not math.isfinite(x))
+
+
+def join_numberless(f: Fact) -> bool:
+    """A JOIN measurement with neither a finite ``match_rate`` nor a finite ``coverage``.
+
+    It is skipped when the current measurement is picked, as UNMEASURABLE is, so an older
+    numeric measurement still applies. A non-number (a string) is malformed, not numberless:
+    it is picked and reported (SG601).
+    """
+    v = f.value
+    return (
+        f.kind.name == "JOIN"
+        and isinstance(v, Mapping)
+        and all(_no_number(v.get(k)) for k in ("match_rate", "coverage"))
+    )
+
+
 class MalformedJoin(ValueError):
     """A JOIN fact whose value cannot be read as join numbers."""
 
@@ -133,10 +152,15 @@ def _pick_measurement(eff: Effective) -> Fact | None:
     """The newest exact usable measurement, else the newest sampled one.
 
     ``Effective.all`` is ordered by provenance and then newest first. ERROR/UNMEASURABLE facts
-    never stand in for a good measurement.
+    never stand in for a good measurement, nor does one without numbers
+    (:func:`join_numberless`).
     """
     usable = [
-        f for f in eff.all if f.provenance is Provenance.MEASURED and f.status not in _UNUSABLE
+        f
+        for f in eff.all
+        if f.provenance is Provenance.MEASURED
+        and f.status not in _UNUSABLE
+        and not join_numberless(f)
     ]
     exact = [
         f for f in usable if f.status is not Status.ESTIMATED and method_class(f.method) == "exact"

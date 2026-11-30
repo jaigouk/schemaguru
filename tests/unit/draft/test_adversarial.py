@@ -482,6 +482,75 @@ def test_reverse_note_with_unknown_coverage_labelled(
     assert "nan" not in rev
 
 
+# ----- a measurement without numbers: the view follows the graph's rule ----------------------
+
+
+def _measure(g: Guru, value: dict[str, Any], days_ago: int = 0, sampled: bool = False) -> None:
+    """A JOIN measurement of ``orders.account_id -> customers.customer_id``. One exact
+    measurement replaces the last (one fact id per method class), so an older number coexists
+    with a newer exact one only as a sample."""
+    from datetime import timedelta
+
+    fact = Fact.make(
+        FactKind.JOIN,
+        ACCOUNT_JOIN,
+        {**NO_NUMBERS, **value},
+        Provenance.MEASURED,
+        Status.ESTIMATED if sampled else Status.OBSERVED,
+        method="sampled:keyhash:0.1" if sampled else "exact",
+        source="test",
+        observed_at=g._now() - timedelta(days=days_ago),
+    )
+    g.store.put_facts([fact])
+    g._invalidate()
+
+
+def _account_lines(text: str) -> list[str]:
+    return [ln for ln in text.splitlines() if "account_id" in ln and "shop.customers" in ln]
+
+
+@pytest.mark.parametrize("unmeasured", [False, True], ids=["default", "include_unmeasured"])
+@pytest.mark.parametrize("rate", [math.nan, math.inf, None], ids=["nan", "inf", "none"])
+def test_unknown_match_rate_with_coverage_is_never_broken(
+    tmp_path: Path, shop_duckdb: tuple[Any, Any], rate: float | None, unmeasured: bool
+) -> None:
+    """A non-finite match rate is unknown (as the graph reads it), never BROKEN: the view must
+    not say "do not join" while showing a reverse coverage and offering the route."""
+    g = (_unmeasured_guru if unmeasured else _guru)(tmp_path, shop_duckdb[0])
+    _measure(g, {"match_rate": rate, "coverage": 0.5})
+    orders = _describe(g, "shop.orders")
+    view = str(g.context("orders per customer"))
+    for text in (orders, view):
+        assert "BROKEN" not in text and "do not join" not in text and "unknown%" not in text
+        assert not any("nan" in ln or "inf" in ln for ln in _account_lines(text)), text
+    [fwd] = _account_lines(orders)
+    assert "→ shop.customers.customer_id, match unknown, coverage 50% (measured" in fwd, fwd
+
+
+@pytest.mark.parametrize("unmeasured", [False, True], ids=["default", "include_unmeasured"])
+def test_newer_numberless_measurement_keeps_the_older_broken_one(
+    tmp_path: Path, shop_duckdb: tuple[Any, Any], unmeasured: bool
+) -> None:
+    g = (_unmeasured_guru if unmeasured else _guru)(tmp_path, shop_duckdb[0])
+    _measure(g, {"match_rate": 0.01, "coverage": 0.01}, days_ago=5, sampled=True)
+    _measure(g, {"match_rate": math.nan, "coverage": math.nan})
+    orders = _describe(g, "shop.orders")
+    assert "account_id → shop.customers.customer_id BROKEN: match ≈" in orders, orders
+    assert "no numbers" not in orders
+    assert DRAFT_ROUTE not in _route(g)  # a refused join never routes, unmeasured or not
+
+
+def test_numberless_control_older_ok_measurement_shown(
+    tmp_path: Path, shop_duckdb: tuple[Any, Any]
+) -> None:
+    g = _guru(tmp_path, shop_duckdb[0])
+    _measure(g, {"match_rate": 0.99, "coverage": 0.99}, days_ago=5, sampled=True)
+    _measure(g, {"match_rate": math.nan, "coverage": math.nan})
+    [fwd] = _account_lines(_describe(g, "shop.orders"))
+    assert "match ≈ 99%" in fwd and "no numbers" not in fwd, fwd
+    assert DRAFT_ROUTE in _route(g)
+
+
 # ----- S3.6: a card next to another number is masked end to end -------------------------------
 
 CARD = "4111 1111 1111 1111"  # the public test number

@@ -20,10 +20,10 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
-from typing import Any
+from typing import Any, TypeGuard
 
 from schemaguru._util.text import escape_controls, one_line
-from schemaguru.graph.edges import join_drafted
+from schemaguru.graph.edges import join_drafted, join_numberless
 from schemaguru.graph.search import Path
 from schemaguru.knowledge.columns import LITE_MAX_COLUMNS, lite_columns
 from schemaguru.knowledge.resolve import Effective
@@ -301,7 +301,7 @@ def join_number(m: Fact, key: str) -> str:
     frac = fraction_of(m)
     if sampled and isinstance(est, Mapping):
         return estimate_text(est, frac)
-    if not isinstance(val, (int, float)) or isinstance(val, bool):
+    if not _finite(val):  # NaN/inf are unknown, as the graph reads them
         return "unknown"
     if sampled:  # an estimate even when no interval was stored
         f = _fraction(frac)
@@ -371,11 +371,19 @@ def _cards_conflict(declared: str, measured: str) -> bool:
 
 
 def pick_measured(eff: Effective | None, *, allow_sampled: bool = True) -> Fact | None:
-    """The newest usable exact measurement, else the newest sampled one (spec 8.5, 8.6)."""
+    """The newest usable exact measurement, else the newest sampled one (spec 8.5, 8.6).
+
+    A JOIN measurement without numbers is skipped as the graph skips it
+    (:func:`~schemaguru.graph.edges.join_numberless`), so an older numeric one still applies.
+    """
     if eff is None:
         return None
     usable = sorted(
-        (f for f in eff.all if f.provenance is _P.MEASURED and f.status not in _UNUSABLE),
+        (
+            f
+            for f in eff.all
+            if f.provenance is _P.MEASURED and f.status not in _UNUSABLE and not join_numberless(f)
+        ),
         key=lambda f: (-_when_key(f), f.id),
     )
     exact = [
@@ -387,7 +395,7 @@ def pick_measured(eff: Effective | None, *, allow_sampled: bool = True) -> Fact 
     return sampled[0] if sampled and allow_sampled else None
 
 
-def _finite(x: object) -> bool:
+def _finite(x: object) -> TypeGuard[float]:
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
@@ -974,6 +982,8 @@ class _Analyser:
             self.used.append(m)
             v = m.value
             rate, cov, card = v.get("match_rate"), v.get("coverage"), v.get("cardinality")
+            # the graph's rule: a non-finite rate is unknown (never BROKEN), not a number
+            rate, cov = (x if _finite(x) else None for x in (rate, cov))
             verdict = None if rate is None else join_verdict(rate, g.ok_threshold, g.weak_threshold)
             sampled = m.status is _S.ESTIMATED or method_class(m.method) == "sampled"
 
