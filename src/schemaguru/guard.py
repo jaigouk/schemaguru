@@ -19,11 +19,14 @@ function that runs SQL or opens a table or file named by text.
 It refuses the listed functions that change server or session state from a SELECT (``nextval``,
 ``setval``, ``set_config``, ``pg_terminate_backend``, ``pg_cancel_backend``, ``pg_advisory_*``,
 ``pg_try_advisory_*``, ``pg_reload_conf``, ``pg_rotate_logfile``, ``pg_switch_wal``,
-``pg_create_restore_point``, ``pg_stat_reset*``, ``pg_notify``, replication-slot functions,
-``pg_logical_slot_*``), but not the Oracle/Snowflake sequence pseudo-column ``seq.NEXTVAL`` (no
-call; the same text is a column). It does not stop resource-heavy reads (``pg_sleep``, a cross
-join of large ranges, ``numbers(1e12)``): cost is not a name it can deny, so the host must run
-queries under a read-only database role with a statement timeout.
+``pg_create_restore_point``, ``pg_stat_reset*``, ``pg_notify``, every ``*replication_slot*``
+function, ``pg_logical_slot_*``, ``pg_replication_origin_*``, ``pg_logical_emit_message``,
+``pg_promote``, MySQL ``get_lock``, ``release_lock``, ``release_all_locks``), but not the
+Oracle/Snowflake sequence pseudo-column ``seq.NEXTVAL`` (no call; the same text is a column) nor
+``txid_current()`` (it assigns a transaction id; accepted limit). It does not stop
+resource-heavy reads (``pg_sleep``, a cross join of large ranges, ``numbers(1e12)``): cost is
+not a name it can deny, so the host must run queries under a read-only database role with a
+statement timeout.
 
 ``never_query`` is BEST-EFFORT, meant to keep a COOPERATIVE agent away from a table; it is not
 isolation from an adversarial one, which needs warehouse permissions (a read-only role that
@@ -39,20 +42,27 @@ not instance: a call whose last name part (after quoting, ``[..]`` bracketing an
 qualification) is ``read_*``, ``query_*``, ``dblink*``, ``*_scan``, ``*_execute``, ``*_query``,
 ``*_metadata``, ``glob``, ``external_query``, ``*cluster`` (``urlCluster``, ``s3Cluster``,
 ``icebergCluster``, ...), ``iceberg*``, ``deltalake*``, ``hudi*``, ``paimon*``, ``*_attach``
-(``postgres_attach``), Postgres ``lo_*`` (large objects) and ``pg_ls_*``, Snowflake ``system$*``
-and ``build_*_file_url``, a ClickHouse/DuckDB table function (``file``, ``url``, ``s3``,
-``remote``, ``postgresql``, ``jdbc``, ``odbc``, ``executable``, ``merge``, ``cosn``, ``oss``,
-...), an environment/secret reader (``getenv``, ``duckdb_secrets``, ``which_secret``,
+(``postgres_attach``), ``*uritype`` (Oracle ``httpuritype``, ``dburitype``, ``xdburitype``),
+Postgres ``lo_*`` (large objects), ``pg_ls_*`` and adminpack ``pg_file_*``, Snowflake
+``system$*`` and ``build_*_file_url``, a ClickHouse/DuckDB table function (``file``, ``url``,
+``s3``, ``remote``, ``postgresql``, ``jdbc``, ``odbc``, ``executable``, ``merge``, ``cosn``,
+``oss``, ...), an environment/secret reader (``getenv``, ``duckdb_secrets``, ``which_secret``,
 ``current_setting``) or a listed name (``pg_read_file``, ``pg_stat_file``, ``pg_logdir_ls``,
 ``ts_stat``, MySQL ``load_file``, DuckDB ``json_execute_serialized_sql``, ``sniff_csv``,
 ``parquet_schema``, ``st_read*``, T-SQL ``fn_xe_file_target_read_file``, ``fn_get_audit_file``,
-``dm_os_file_exists``, ``fn_trace_gettable``, Oracle ``bfilename``, ``httpuritype``,
-``uritype``, ``dburitype``, Snowflake ``infer_schema``, ``directory``, ``get_presigned_url``,
-``get_stage_location``, ``get_absolute_path``, ``get_relative_path``, ...). A call is also
-refused when any QUALIFIER (a non-last name part, unquoted, casefolded) is an Oracle package or
-type that runs SQL by text, reads files or reaches the network: ``dbms_xmlgen``,
-``dbms_xmlquery``, ``dbms_sql``, ``dbms_ldap``, ``utl_*`` (``utl_http``, ``utl_inaddr``,
-``utl_file``), ``httpuritype``, ``uritype``, ``dburitype`` (``dbms_random``, ``dbms_lob`` pass).
+``dm_os_file_exists``, ``fn_trace_gettable``, ``dm_os_enumerate_filesystem``,
+``fn_dump_dblog``, Oracle ``bfilename``, Snowflake ``infer_schema``, ``directory``,
+``get_presigned_url``, ``get_stage_location``, ``get_absolute_path``, ``get_relative_path``,
+``to_file``, ...). A call is also refused when any QUALIFIER (a non-last name part, unquoted,
+folded) is an Oracle package or type that runs SQL by text, reads files or reaches the network:
+``dbms_xmlgen``, ``dbms_xmlquery``, ``dbms_sql``, ``dbms_ldap``, ``dbms_xslprocessor``,
+``dbms_pipe``, ``urifactory``, ``utl_*`` (``utl_http``, ``utl_inaddr``, ``utl_file``),
+``*uritype`` (``dbms_random``, ``dbms_lob`` pass). A name followed by ``@link`` then ``(`` is a
+call (Oracle remote call ``pkg.fn@link(``, ``fn@link.example.com(``). Names are compared after
+NFKD folding with combining marks removed and casefolding (``LOAD_F\u0130LE``, ``LOAD_F\u00cdLE``
+and fullwidth letters all read ``load_file``; never-query names and literals are folded the
+same way), and a non-ASCII letter, digit or combining mark stays inside the name it touches,
+so non-ASCII identifiers are names, not refused.
 The standard SQL/JSON functions
 ``json_query``, ``json_value`` and ``json_exists`` are carved out. A user UDF whose name matches
 a family is refused by design; the same names used as columns or aliases (not called), or
@@ -62,12 +72,13 @@ path-like quoted identifier as a FROM/JOIN item, or as any part of its qualified
 (contains ``/`` or ends ``.csv``/``.parquet``/``.json``/``.avro``/``.orc``/``.gz``/``.bz2``/...;
 DuckDB replacement scan) is refused, as is a
 parenthesised or ``E''``/``N''``-prefixed literal there. A FROM/JOIN item starting with ``@``
-(a Snowflake stage: ``@s/f.csv``, ``@~``, ``@%t``) is refused, except after ``DISTINCT FROM``
-and directly inside ``EXTRACT(``/``TRIM(``/``SUBSTRING(``/``OVERLAY(``, where ``@name`` is a bind
-parameter. Accepted limits: ``substring(x FROM 'regex')`` is refused (fail-safe), a T-SQL table
-variable or table-valued parameter (``FROM @t``) is refused like a stage, and ``ARRAY['a','b']``
-is refused as ambiguous because T-SQL reads ``[..]`` as an identifier (use ``ARRAY('a','b')``
-where supported, or a parameter). The
+(a Snowflake stage: ``@s/f.csv``, ``@~``, ``@%t``) is refused, except after ``IS [NOT] DISTINCT
+FROM`` and directly inside ``EXTRACT(``/``TRIM(``/``SUBSTRING(``/``OVERLAY(``, where ``@name`` is
+a bind parameter; such a FROM never opens a FROM list (``a IS DISTINCT FROM b, @p AS q`` passes,
+``SELECT DISTINCT FROM @stage`` is refused). Accepted limits: ``substring(x FROM 'regex')`` is
+refused (fail-safe), a T-SQL table variable or table-valued parameter (``FROM @t``) is refused
+like a stage, and ``ARRAY['a','b']`` is refused as ambiguous because T-SQL reads ``[..]`` as an
+identifier (use ``ARRAY('a','b')`` where supported, or a parameter). The
 deny-list stays BEST-EFFORT: an unlisted vendor function passes, and adversarial isolation needs
 warehouse permissions (a read-only role). The
 ``dialect`` argument is reserved.
@@ -76,6 +87,7 @@ warehouse permissions (a read-only role). The
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Collection
 from dataclasses import dataclass
 
@@ -140,7 +152,10 @@ _TEXT_SQL_FUNCTIONS = frozenset(
         "httpuritype",
         "uritype",
         "dburitype",
+        "dm_os_enumerate_filesystem",
+        "fn_dump_dblog",
         # Snowflake: stage files, listings and URLs to them
+        "to_file",
         "infer_schema",
         "directory",
         "get_presigned_url",
@@ -154,24 +169,31 @@ _TEXT_SQL_PREFIXES = (
     *("dblink", "read_", "query_", "iceberg", "deltalake", "hudi", "paimon"),
     "st_read",  # DuckDB spatial: st_read, st_read_meta, st_readosm, st_readshp
     *("lo_", "pg_ls_"),  # Postgres large objects (lo_get, lo_open, lo_import), directory lists
+    "pg_file_",  # Postgres adminpack: pg_file_read, pg_file_write, pg_file_unlink, ...
     "system$",  # Snowflake system functions
 )
-_TEXT_SQL_SUFFIXES = ("_scan", "_execute", "_query", "_metadata", "cluster", "_attach")
+_TEXT_SQL_SUFFIXES = (
+    *("_scan", "_execute", "_query", "_metadata", "cluster", "_attach"),
+    "uritype",  # Oracle URI types: httpuritype, dburitype, xdburitype, uritype
+)
 # functions a read-only SELECT may call that change server or session state
 _STATE_FUNCTIONS = frozenset(
     {
         *("nextval", "setval", "set_config", "pg_notify"),
         *("pg_terminate_backend", "pg_cancel_backend", "pg_reload_conf", "pg_rotate_logfile"),
-        *("pg_switch_wal", "pg_create_restore_point"),
-        *("pg_create_physical_replication_slot", "pg_create_logical_replication_slot"),
-        *("pg_drop_replication_slot", "pg_replication_slot_advance"),
+        *("pg_switch_wal", "pg_create_restore_point", "pg_logical_emit_message", "pg_promote"),
+        *("get_lock", "release_lock", "release_all_locks"),  # MySQL named locks
     }
 )
-_STATE_PREFIXES = ("pg_advisory_", "pg_try_advisory_", "pg_stat_reset", "pg_logical_slot_")
+_STATE_PREFIXES = (
+    *("pg_advisory_", "pg_try_advisory_", "pg_stat_reset", "pg_logical_slot_"),
+    "pg_replication_origin_",
+)
 # Oracle packages and types that run SQL by text, read files or reach the network: a call any
 # of whose QUALIFIERS (non-last name parts, unquoted, casefolded) is one of these is refused
 _DENIED_QUALIFIERS = frozenset(
-    {"dbms_xmlgen", "dbms_xmlquery", "dbms_sql", "dbms_ldap", "httpuritype", "uritype", "dburitype"}
+    {"dbms_xmlgen", "dbms_xmlquery", "dbms_sql", "dbms_ldap", "dbms_xslprocessor", "dbms_pipe"}
+    | {"urifactory"}
 )
 # the only FROMs that may take an ``@name`` bind parameter (they are not FROM items)
 _FROM_TAKING_CALLS = frozenset({"EXTRACT", "TRIM", "SUBSTRING", "OVERLAY"})
@@ -230,11 +252,50 @@ def _reads_by_text(name: str) -> bool:
 
 
 def _changes_state(name: str) -> bool:
-    return name in _STATE_FUNCTIONS or name.startswith(_STATE_PREFIXES)
+    return (
+        name in _STATE_FUNCTIONS
+        or name.startswith(_STATE_PREFIXES)
+        or "replication_slot" in name  # create, drop, copy, advance a slot
+    )
 
 
 def _denied_qualifier(name: str) -> bool:
-    return name in _DENIED_QUALIFIERS or name.startswith("utl_")
+    return name in _DENIED_QUALIFIERS or name.startswith("utl_") or name.endswith("uritype")
+
+
+def _fold(name: str) -> str:
+    """NFKD, combining marks removed, casefolded: ``LOAD_F\u0130LE`` and fullwidth letters
+    compare equal to ``load_file``."""
+    return "".join(
+        c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c)
+    ).casefold()
+
+
+def _is_name_char(t: Tok) -> bool:
+    """A non-ASCII letter, digit or combining mark the ASCII tokenizer left as punctuation."""
+    c = t.text
+    return (
+        t.kind == "punct" and len(c) == 1 and ord(c) > 127 and unicodedata.category(c)[0] in "LMN"
+    )
+
+
+def _merge_names(toks: list[Tok]) -> list[Tok]:
+    """Keep non-ASCII letters inside one name (``gr``, ``\u00f6``, ``\u00dfe`` are one name).
+    The ASCII tokenizer never emits an identifier touching another identifier or a number, so
+    such a pair only arises around a non-ASCII character."""
+    out: list[Tok] = []
+    for t in toks:
+        name_char = _is_name_char(t)
+        if (
+            out
+            and out[-1].kind == "ident"
+            and out[-1].end == t.start
+            and (name_char or t.kind in ("ident", "num"))
+        ):
+            out[-1] = Tok("ident", out[-1].text + t.text, out[-1].start, t.end)
+        else:
+            out.append(Tok("ident", t.text, t.start, t.end) if name_char else t)
+    return out
 
 
 def _bracketed(toks: list[Tok], i: int) -> bool:
@@ -251,9 +312,9 @@ def _qualifiers(toks: list[Tok], start: int) -> list[str]:
         p = k - 2
         if toks[p].text == "]" and p >= 2 and _bracketed(toks, p - 1):
             p -= 2
-            out += toks[p + 1].text.casefold().split(".")
+            out += _fold(toks[p + 1].text).split(".")
         elif toks[p].kind in ("ident", "qident"):
-            out += toks[p].text.strip('"`').casefold().split(".")
+            out += _fold(toks[p].text.strip('"`')).split(".")
         else:
             break
         k = p
@@ -327,6 +388,12 @@ def _declares(toks: list[Tok], i: int) -> bool:
     return j >= 0 and toks[j].text.upper() in ("WITH", "AS")
 
 
+def _is_distinct_from(toks: list[Tok], i: int) -> bool:
+    """``IS [NOT] DISTINCT FROM`` ending at the FROM token ``i`` (a comparison, not a clause)."""
+    words = [t.text.upper() for t in toks[max(i - 3, 0) : i]]
+    return words[-2:] == ["IS", "DISTINCT"] or words[-3:] == ["IS", "NOT", "DISTINCT"]
+
+
 _FROM_ENDERS = frozenset(
     {"WHERE", "GROUP", "ORDER", "HAVING", "LIMIT", "UNION", "INTERSECT", "EXCEPT", "WINDOW"}
     | {"QUALIFY", "OFFSET", "FETCH", "SELECT", "WITH", "RETURNING", "VALUES"}
@@ -364,16 +431,16 @@ def _comma_items(toks: list[Tok]) -> tuple[set[int], set[int], set[int]]:
             if callers:
                 callers.pop()
         elif up in ("FROM", "JOIN"):
-            st[0] = True
             j = i + 1
             while j < len(toks) and toks[j].text.upper() in ("LATERAL", "ONLY"):
                 j += 1
             files.add(j)
             if up == "FROM" and (
-                (i and toks[i - 1].text.upper() == "DISTINCT")
-                or (callers and callers[-1] in _FROM_TAKING_CALLS)
+                _is_distinct_from(toks, i) or (callers and callers[-1] in _FROM_TAKING_CALLS)
             ):
-                params.add(j)
+                params.add(j)  # not a FROM clause: never opens a FROM list
+            else:
+                st[0] = True
         elif up == "WITH":
             st[0], st[1] = False, True
         elif up in _FROM_ENDERS:
@@ -438,8 +505,8 @@ def check_sql(
     if first not in _ALLOWED_FIRST:
         add(f"SG801: must start with SELECT or WITH, got {first or 'nothing'!r}")
 
-    banned = {b.table.casefold(): b.table_ref() for b in never_query}
-    toks = tokenize(blank(sql, lexed=lexed).view)
+    banned = {_fold(b.table): b.table_ref() for b in never_query}
+    toks = _merge_names(tokenize(blank(sql, lexed=lexed).view))
     comma_files, comma_decls, comma_params = _comma_items(toks)
     for j in sorted(comma_files):
         why = _item_is_file(toks, j, j in comma_params)
@@ -449,12 +516,20 @@ def check_sql(
         if t.kind not in ("ident", "qident"):
             continue
         text_ = t.text.strip('"`')
-        folded = text_.casefold()
-        names = {folded} | {p.casefold() for p in text_.split(".")}
+        folded = _fold(text_)
+        names = {folded} | set(folded.split("."))
         for key, ref in banned.items():
             if key in names:
                 add(f"SG802: reads never-query table {ref.canonical()}")
         start, after = (i - 1, i + 2) if _bracketed(toks, i) else (i, i + 1)  # T-SQL ``[f](``
+        if after + 1 < len(toks) and toks[after].text == "@" and toks[after + 1].kind == "ident":
+            after += 2  # Oracle remote call ``f@link(``, ``f@link.example.com(``
+            while (
+                after + 1 < len(toks)
+                and toks[after].text == "."
+                and toks[after + 1].kind == "ident"
+            ):
+                after += 2
         call = (
             after < len(toks)
             and toks[after].text == "("
@@ -483,7 +558,7 @@ def check_sql(
                 add("SG802: a string given to TABLE( cannot be checked")
     if banned:
         for lit in _joined_literals(sql, lexed.kinds):
-            lit = lit.casefold()
+            lit = _fold(lit)
             for key, ref in banned.items():
                 if key in lit:
                     add(f"SG802: a string literal names never-query table {ref.canonical()}")
