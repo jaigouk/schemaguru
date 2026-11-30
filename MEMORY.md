@@ -212,3 +212,13 @@ and `_is_name_char` must agree. New vendor functions join a family (`_TEXT_SQL_F
 prefix/suffix sets, `_STATE_*`, `_DENIED_QUALIFIERS`) red first. A FROM/JOIN item starting with
 `@` is a stage; the only `@`-parameter exemptions are `IS [NOT] DISTINCT FROM` and FROM directly
 inside `EXTRACT(`/`TRIM(`/`SUBSTRING(`/`OVERLAY(`.
+
+## 2026-11-30 - Operator file loaders are bounded and linear
+Why: wave 2 showed a 50 KB overlay alias bomb produced a 100 MB fact, small files took minutes
+(store reads and glob scans per entry), FIFOs hung both loaders, and a deeply nested manifest
+raised `RecursionError` out of `import_dbt`.
+How to apply: any YAML loader checks alias expansion (`_alias_excess`, text and node caps) before
+walking; per-entry store reads and glob scans are memoised per file or importer; files are read
+through `overlays.loader._read_regular` (type checked on the open descriptor, at most cap + 1
+bytes); parse calls catch `RecursionError`. URI or ref parsers check `has_controls` after decoding
+and before stripping. `_util.text._CONTROL` includes the bidi overrides and isolates.

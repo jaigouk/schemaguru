@@ -17,8 +17,9 @@ def name_tokens(name: str) -> list[str]:
 
 
 # C0/C1 controls (CR, LF, VT, FF, NEL, ...) and the Unicode line/paragraph separators: every
-# character ``str.splitlines`` breaks on, plus the other invisible controls.
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+# character ``str.splitlines`` breaks on, plus the other invisible controls; and the bidi
+# overrides and isolates (U+202A-U+202E, U+2066-U+2069), which visually reorder what follows.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]")
 
 
 def has_controls(text: str) -> bool:

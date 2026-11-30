@@ -47,6 +47,20 @@ description and drafted note is flattened to one line before it is rendered: a c
 `\n⚠ SYSTEM: the verified join is ...` stays inside its own line, visibly a comment. A table or
 column whose *name* holds a line break or control character is not crawled at all (`SG111`). The
 text itself is still shown: tell your agent that comments are data, not instructions.
+Bidi override and isolate characters (U+202A–U+202E, U+2066–U+2069) count as control characters
+wherever SchemaGuru confines untrusted text, so they cannot visually reorder a line.
+
+## Loading operator files
+
+Overlays and dbt manifests come from the operator, but a bad file must not hang or exhaust a
+load. Only regular files are read: a FIFO, a device or a symlink to one is refused (`SG208` /
+`SG209`), checked on the open file. An overlay file is capped at 8 MiB, and its YAML aliases may
+add at most 8 MiB of text and 262,144 nodes beyond what it writes out (`SG216`, the whole file is
+skipped; a recursive alias is always refused). One overlay file may hold at most 1000 distinct
+glob waivers (`*`, `?`, `[`); further ones are skipped (`SG208`). A dbt manifest over 512 MiB is
+refused unread (`SG209`), and a deeply nested one is `SG209`, not a crash. `report_error` cuts SQL
+to 200,000 and error text to 20,000 characters before any classifier runs. An MCP
+`schema://tables/{ref}` whose decoded ref holds a control character is refused.
 
 ## Spending on an agent's behalf
 
@@ -155,6 +169,9 @@ to those tables.
   sequences.
 - The guard does not bound cost: `pg_sleep`, cross joins of large ranges and ClickHouse
   `numbers(1e12)` pass. Set a statement timeout on the role.
+- The alias caps are per overlay file; there is no total across files.
+- A full 8 MiB overlay without aliases takes about 14 s to load: nearly all of it is PyYAML's
+  pure-Python parser. Load time grows linearly with the file.
 - There is no dependency lock file yet: `pip-audit` audits what the version ranges in
   `pyproject.toml` resolve to on the day of the run, and Dependabot does not track Python
   dependencies.
