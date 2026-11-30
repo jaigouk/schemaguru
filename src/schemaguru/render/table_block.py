@@ -1514,6 +1514,8 @@ def render_path(path: Path, *, snippet: str | None = None) -> list[str]:
         if not hop.edge.measured:
             extra.append("unmeasured")
         tail = f" ({', '.join(extra)})" if extra else ""
+        if hop.edge.drafted:
+            tail += " (draft)"
         lines.append(f"    {_side(child, join.left)} = {_side(parent, join.right)}{tail}")
     if snippet:
         first, *rest = snippet.splitlines()

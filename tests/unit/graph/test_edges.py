@@ -56,6 +56,25 @@ def test_unmeasured_candidate_only_when_included() -> None:
     assert build_edges(effective([declared])) == []
     edges = build_edges(effective([declared]), cfg=GraphConfig(include_unmeasured=True))
     assert [e.measured for e in edges] == [False]
+    assert [e.drafted for e in edges] == [False]
+
+
+def test_unmeasured_candidate_marks_unverified_drafts_only() -> None:
+    """S3.3: an unchecked drafted candidate edge says so; a VERIFIED draft or a human does not."""
+    jr, _ = SHOP_JOINS["payments->orders"]
+    cfg = GraphConfig(include_unmeasured=True)
+
+    def edge(prov: Provenance, status: Status) -> bool:
+        f = Fact.make(FactKind.JOIN, jr, {}, prov, status, method="exact", source="x")
+        [e] = build_edges(effective([f]), cfg=cfg)
+        return e.drafted
+
+    assert edge(Provenance.DRAFTED, Status.UNVERIFIED) is True
+    assert edge(Provenance.DRAFTED, Status.VERIFIED) is False
+    assert edge(Provenance.HUMAN, Status.UNVERIFIED) is False
+    assert edge(Provenance.DECLARED, Status.UNVERIFIED) is False
+    measured_edges = build_edges(effective(shop_facts()))
+    assert measured_edges and not any(e.drafted for e in measured_edges)
 
 
 def test_malformed_costs_one_edge_with_sg601() -> None:

@@ -8,6 +8,7 @@ the renderer held, not that the draft was refused.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -281,6 +282,41 @@ def test_s3_3_control_verified_draft_join_untagged(
     _put(g, FactKind.JOIN, JoinRef(left, right), value, Provenance.DRAFTED, Status.VERIFIED)
     [line] = _lines(_describe(g, "shop.customers"), "← shop.orders.account_id")
     assert "(draft)" not in line.split("← shop.orders.customer_id")[0]
+
+
+def _unmeasured_guru(tmp_path: Path, conn: Any) -> Guru:
+    cfg = Config()
+    return _guru(tmp_path, conn, replace(cfg, graph=replace(cfg.graph, include_unmeasured=True)))
+
+
+def _route(g: Guru) -> str:
+    found = g.handle_tool_call("find_join_path", {"from": "shop.orders", "to": "shop.customers"})
+    return str(found["text"])
+
+
+def test_s3_3_drafted_unmeasured_route_tagged(tmp_path: Path, shop_duckdb: tuple[Any, Any]) -> None:
+    g = _unmeasured_guru(tmp_path, shop_duckdb[0])
+    _draft(g, orders={"join_candidates": [DRAFT_JOIN]})
+    route = _route(g)
+    [line] = _lines(route, DRAFT_ROUTE)
+    assert line.strip() == f"{DRAFT_ROUTE} (unmeasured) (draft)"
+    [measured] = _lines(route, MEASURED_ROUTE)  # control: the measured route is unchanged
+    assert measured.strip() == f"{MEASURED_ROUTE} (N:1)"
+    # the context view lists the best route only; if it ever shows the draft, it is tagged
+    view = str(g.context("orders per customer"))
+    assert all("(unmeasured) (draft)" in ln for ln in view.splitlines() if DRAFT_ROUTE in ln)
+
+
+@pytest.mark.parametrize("prov", [Provenance.HUMAN, Provenance.DECLARED])
+def test_s3_3_control_unmeasured_route_of_a_person_untagged(
+    tmp_path: Path, shop_duckdb: tuple[Any, Any], prov: Provenance
+) -> None:
+    g = _unmeasured_guru(tmp_path, shop_duckdb[0])
+    left = (ObjectRef(None, "shop", "orders", "account_id"),)
+    right = (ObjectRef(None, "shop", "customers", "customer_id"),)
+    _put(g, FactKind.JOIN, JoinRef(left, right), {}, prov, Status.UNVERIFIED)
+    [line] = _lines(_route(g), DRAFT_ROUTE)
+    assert line.strip() == f"{DRAFT_ROUTE} (unmeasured)"
 
 
 # ----- S3.4: drafted free text stays on one line and tagged ------------------------------------

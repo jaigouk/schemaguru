@@ -59,6 +59,8 @@ class Edge:
     measured: bool = True
     estimated: bool = False
     fact_id: str | None = field(default=None)
+    # an unmeasured candidate whose effective fact is an unchecked draft (rendered "(draft)")
+    drafted: bool = False
     # Precomputed once: search touches these millions of times (canonical strings are dear).
     key: str = field(init=False, repr=False)
     left_table: ObjectRef = field(init=False, repr=False)
@@ -175,7 +177,13 @@ def build_edges(
             estimated = fact.status is Status.ESTIMATED or method_class(fact.method) == "sampled"
             out.append(Edge(join, MappingProxyType(value), verdict, True, estimated, fact.id))
         elif cfg.include_unmeasured:  # declared/drafted/failed: a candidate with no numbers
-            out.append(Edge(join, _EMPTY, None, False, False, None))
+            p = eff.primary
+            drafted = (
+                p is not None
+                and p.provenance is Provenance.DRAFTED
+                and p.status is not Status.VERIFIED
+            )
+            out.append(Edge(join, _EMPTY, None, False, False, None, drafted))
     return out
 
 
