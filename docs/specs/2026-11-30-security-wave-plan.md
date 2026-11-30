@@ -55,6 +55,9 @@ one-line reason, plus `· docs: <page>` when user-visible (the page has `## Know
 | S3.6 | LLM02 | The free-text card detector (`pii/sweep.py`) matches digit groups greedily and never trims to a Luhn-valid window, so a card next to another number (`qty 12 4111 1111 1111 1111`, or across a line break once text is one-lined) is left unmasked | open | Task 3 |
 | S3.7 | LLM01 | Non-human free text (warehouse comments, DECLARED/dbt and drafted descriptions) can carry the view's reserved hazard marker `⚠`, so a comment reads like SchemaGuru's own hazard line | open | Task 3 |
 | S3.8 | LLM02 | The context view masks glossary and metric text under the global value mode (`render/view.py` ~325), while `explain_term` uses the strictest mode of the `maps_to` tables: a per-table `masked`/`none` override is ignored in the view | open | Task 3 |
+| S3.9 | LLM02 | A value cell split by control characters (`4111\t1111\t1111\t1111`, an IBAN or email with a tab or NUL) is not masked on a non-PII column in `masked` mode: `_Analyser.shown()` sweeps the raw value, free text is one-lined first | open | Task 3 |
+| S3.10 | LLM02 | Phone masking is not idempotent: a second sweep masks more (`1+2032996 <phone>+2032996`), so masking is not a fixed point | open | Task 3 |
+| S3.11 | LLM02 | Detector recall limits: national phone lists, E.164 tails past 15 digits, phones and cards glued to a leading digit or word, a parenthesised card group | open (expected: ruled out · docs: docs/guide/pii.md) | Task 3 |
 | S4.1 | LLM06 | YAML alias amplification in an accepted overlay field (`use_cases`, `tables.*.columns: *big` reused across many tables) | fixed | test tests/unit/overlays/test_loader.py::test_alias_bomb_in_use_cases_is_refused_fast |
 | S4.2 | LLM06 | dbt `manifest.json` is read whole with no size cap (`overlays/dbt.py:410`) | fixed | test tests/unit/overlays/test_dbt.py::test_manifest_over_the_cap_is_refused_unread |
 | S4.3 | LLM06 | `feedback` intake: SQL and error text length before the classifiers' regexes | already fixed | commit 39da24d · test tests/unit/feedback/test_intake.py::test_ten_megabyte_inputs_are_cut_before_classifying |
@@ -189,6 +192,11 @@ variants, and the run boundary is "not a digit", so a card glued to a word is fo
 that contain a Luhn-valid window are over-masked by design. Accepted LLM text becomes HUMAN
 (`draft/accept.py`), so its `⚠` is kept: a person accepted it. A public `pii.policy.strictest()`
 replaces the view's and `explain_term`'s copies of the strictest-mode logic.
+Third review round: `shown()` sweeps the `one_line` form of a value (controls count as
+separators), so a split card, IBAN or email is masked (S3.9); `sweep` repeats until the text is
+stable (at most 3 passes), so masking is a fixed point (S3.10); when the E.164 exemption applies
+the card rule itself returns `<phone>` for the whole run (an IP-shaped `+1.2.3.4 567890128` is no
+longer half masked); `outbound_mode` and `flbridge.evidence_mode` use `strictest()`.
 
 ### Task 4: Loaders under hostile input (S4.1–S4.4)
 
