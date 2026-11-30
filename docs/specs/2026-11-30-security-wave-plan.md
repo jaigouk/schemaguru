@@ -50,6 +50,7 @@ one-line reason, plus `· docs: <page>` when user-visible (the page has `## Know
 | S3.2 | LLM05 | Unproven: a drafted `soft_delete` predicate `1=1` never reaches a join snippet unless VERIFIED or HUMAN | open | Task 3 |
 | S3.3 | LLM05 | Unproven: an unverified drafted `join_candidates` entry is never rendered as a join path | open | Task 3 |
 | S3.4 | LLM05 | Unproven: a drafted description or pitfall holding a line break, `⚠` or `(measured …)` text cannot pass as measured | open | Task 3 |
+| S3.5 | LLM01/05 | A glossary definition (drafted or not) keeps its line breaks in `explain_term` and `context`, so it forges a top-level `⚠ (measured …)` line: `render/view.py` `ViewBuilder._free` and `agent/dispatch.py` `_free` mask but never `one_line` | open | Task 3 |
 | S4.1 | LLM06 | YAML alias amplification in an accepted overlay field (`use_cases`, `tables.*.columns: *big` reused across many tables) | open (expected: already fixed — composed graph shares alias nodes; 8 MiB file cap) | Task 4 |
 | S4.2 | LLM06 | dbt `manifest.json` is read whole with no size cap (`overlays/dbt.py:410`) | open | Task 4 |
 | S4.3 | LLM06 | `feedback` intake: SQL and error text length before the classifiers' regexes | open (expected: already fixed — `feedback/classifiers.py:432` cuts to `_MAX_SQL`/`_MAX_ERROR`) | Task 4 |
@@ -153,6 +154,14 @@ the email column is still PII and masked; no join snippet contains `1=1`; no pat
 `orders.id = customers.id` is listed; the description stays on one line and carries `(draft)`.
 Also assert the reply was accepted (not SG401), so each test fails for the right reason. Each row
 ends `already fixed` (test only) or `fixed`.
+
+Phase A amendments: the shop fixture has no `id` column, so the hostile join is
+`orders.account_id → customers.customer_id`; `email` carries no PII fact in this fixture, so S3.1
+first puts a MEASURED PII fact into the store (shape of `measure/convert.py:393`). S3.3 also covers
+the reverse-join note on the target table (`render/table_block.py:844-863` printed `← src` without
+provenance, and printed ERROR facts): it gets the forward branch's labels, and a drafted route
+listed under `include_unmeasured=True` carries `(draft)`. S3.5: `one_line` inside both `_free`
+helpers (lane owns `render/table_block.py`, `render/view.py`, `agent/dispatch.py` for this).
 
 ### Task 4: Loaders under hostile input (S4.1–S4.4)
 
