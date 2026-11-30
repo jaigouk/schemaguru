@@ -54,6 +54,8 @@ one-line reason, plus `· docs: <page>` when user-visible (the page has `## Know
 | S4.2 | LLM06 | dbt `manifest.json` is read whole with no size cap (`overlays/dbt.py:410`) | open | Task 4 |
 | S4.3 | LLM06 | `feedback` intake: SQL and error text length before the classifiers' regexes | open (expected: already fixed — `feedback/classifiers.py:432` cuts to `_MAX_SQL`/`_MAX_ERROR`) | Task 4 |
 | S4.4 | LLM06 | MCP `schema://tables/{ref}`: percent-encoded control characters, `..`, oversized refs | open (length and `..` expected already fixed; controls open) | Task 4 |
+| S4.5 | LLM06 | A non-regular file (FIFO, `/dev/zero`, or a committed symlink to one) hangs `load_overlays` and `import_dbt`: `stat()` reports size 0, then the read never ends | open | Task 4 |
+| S4.6 | LLM01 | Bidi override and isolate characters (U+202A–U+202E, U+2066–U+2069) are not in `_util.text`'s control set: they pass `has_controls` and `one_line`, so warehouse text or a ref can visually reorder what an agent or human reads | open | Task 4 |
 | S5.1 | LLM02 | The SQLite store is created `0644` (readable by every local user); it holds statistics and low-cardinality values | fixed | test tests/unit/store/test_sqlite_mode.py::test_fresh_store_file_is_0600 |
 | S5.2 | LLM02 | A `SG804` (unexpected failure) message carries an email, a token and quoted values in `raw` mode (masked/none were already clean) | fixed | test tests/unit/agent/test_dispatch.py::test_sg804_never_carries_url_email_or_token |
 | S5.3 | LLM02 | Export files (`store/export.py`) are created with the process umask | ruled out | exports are meant to be shared or committed; the user restricts the directory · docs: docs/guide/security.md |
@@ -154,7 +156,7 @@ ends `already fixed` (test only) or `fixed`.
 
 ### Task 4: Loaders under hostile input (S4.1–S4.4)
 
-Files: `src/schemaguru/overlays/loader.py`, `src/schemaguru/overlays/dbt.py`,
+Files: `src/schemaguru/overlays/loader.py`, `src/schemaguru/overlays/dbt.py`, `src/schemaguru/_util/text.py` (S4.6),
 `src/schemaguru/feedback/classifiers.py` (read only unless red), `src/schemaguru/agent/mcp.py`,
 their tests. Layer note: `feedback` and `guard` are both layer 6, so feedback must not import the
 guard.
@@ -174,6 +176,13 @@ guard.
    `MAX_NAME`, `agent/tools.py:83,88`) and `../` (resolves as a store name, not a path) as
    `already fixed`. Test `resource_ref` directly: `tests/unit/agent/test_mcp.py` skips without the
    `mcp` extra, so put the pure tests in a file that does not `importorskip("mcp")`.
+
+6. Review round: the overlay walk memoises `store.columns(table)` per file (it ran once per column
+   entry, so a file under the alias cap took minutes); the alias cap is two `[call]` caps, excess
+   text (8 MiB) and excess nodes (2^18), so a realistic shared column block over 500 tables loads
+   and a 100 MB text bomb does not; both loaders refuse a non-regular file (`stat.S_ISREG`) and
+   read at most cap + 1 bytes (S4.5); `_util/text.py` treats bidi overrides and isolates as
+   controls (S4.6), which also covers `one_line`, the crawl's `SG111` and `resource_ref`.
 
 ### Task 5: Data at rest and in errors (S5.1–S5.2)
 
