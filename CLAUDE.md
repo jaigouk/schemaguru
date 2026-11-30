@@ -30,8 +30,8 @@ mypy --strict src
 - Diagnostic codes `SGnnn` in the ranges of spec §20.
 - Generic shop domain only: `customers, orders, order_items, products, payments, events, accounts, users, sessions`.
 - No mention anywhere of the originating company, product, datasets or table names (denylist test, spec §22).
-- MIT, `Copyright (c) 2026 Rupak Chakraborty`. Git author `Rupak Chakraborty <rupakc@users.noreply.github.com>` (repo-local config, already set).
-- Conventional commits; each commit leaves pytest green; each message ends with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Stage explicit paths only (never `git add -A`). Use `python3` and a venv at `~/schemaguru/.venv` (gitignored).
+- MIT, `Copyright (c) 2026 Rupak Chakraborty`. Commits carry the contributor's own git identity.
+- Conventional commits; each commit leaves pytest green; no AI attribution trailers (no `Co-Authored-By`). Stage explicit paths only (never `git add -A`). Use `python3` and a venv at `~/schemaguru/.venv` (gitignored).
 
 ## Layers (spec 5.1)
 

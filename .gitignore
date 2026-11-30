@@ -19,3 +19,6 @@ coverage.xml
 .DS_Store
 examples/warehouse.duckdb
 examples/warehouse.duckdb.wal
+
+# local working notes, never committed
+.notes/
