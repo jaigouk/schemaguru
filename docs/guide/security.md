@@ -20,6 +20,12 @@ by its shape; raw values are stored only with `llm_values="raw"` **and**
 Runtime feedback stores identifiers and counts, never SQL text. Treat the store like the
 catalog it mirrors: it reveals table and column names, statistics and low-cardinality values.
 
+SchemaGuru creates its SQLite store file with mode `0600`, and SQLite gives the `-wal` and `-shm`
+files the same mode; if the store path is a symlink to a file that does not exist yet, the target
+is created `0600` too. It never changes the mode of a file that already exists: if other users can
+read it you get `SG707` (in the store's diagnostics and the log), and you run `chmod 600` yourself.
+On Windows, restrict the folder's access-control list instead.
+
 ## What leaves
 
 * **To an agent**: views and tool results, after the value policy, a final shape sweep and
@@ -30,6 +36,8 @@ catalog it mirrors: it reveals table and column names, statistics and low-cardin
 * **In errors and logs**: connection URLs are shown as `scheme://host` only — never user,
   password, path or query; a URL that does not parse cleanly is shown as `scheme://***`.
   Driver error messages are scrubbed of embedded URLs.
+  An agent tool's unexpected-failure message (`SG804`) is always masked, even in `raw` value
+  mode: `raw` shows data values, never the text of unexpected exceptions.
 
 ## Warehouse text is untrusted
 
@@ -122,6 +130,11 @@ to those tables.
   under that name: renaming it would remove a released name. It returns a specific reason a
   rendered literal is refused (today the zone-less Databricks timestamp), or `None`.
 
+- Export files (`store export`) are created with the process umask: they are meant to be shared
+  or committed. Write them to a restricted directory if they must stay private.
+- On an unhandled error, the HTTP server logs the full traceback (`SG810`), which can include
+  warehouse values, to the operator's log. Operator logs are trusted; protect them like the store.
+- `SG707` checks read bits only: a store file other users can write but not read is not reported.
 - There is no dependency lock file yet: `pip-audit` audits what the version ranges in
   `pyproject.toml` resolve to on the day of the run, and Dependabot does not track Python
   dependencies.

@@ -52,10 +52,10 @@ one-line reason, plus `· docs: <page>` when user-visible (the page has `## Know
 | S4.2 | LLM06 | dbt `manifest.json` is read whole with no size cap (`overlays/dbt.py:410`) | open | Task 4 |
 | S4.3 | LLM06 | `feedback` intake: SQL and error text length before the classifiers' regexes | open (expected: already fixed — `feedback/classifiers.py:432` cuts to `_MAX_SQL`/`_MAX_ERROR`) | Task 4 |
 | S4.4 | LLM06 | MCP `schema://tables/{ref}`: percent-encoded control characters, `..`, oversized refs | open (length and `..` expected already fixed; controls open) | Task 4 |
-| S5.1 | LLM02 | The SQLite store is created `0644` (readable by every local user); it holds statistics and low-cardinality values | open | Task 5 |
-| S5.2 | LLM02 | A `SG804` (unexpected failure) message carries an email, a token and quoted values in `raw` mode (masked/none were already clean) | open | Task 5 |
-| S5.3 | LLM02 | Export files (`store/export.py`) are created with the process umask | open (expected: ruled out — exports are meant to be shared or committed · docs: docs/guide/security.md) | Task 5 |
-| S5.4 | LLM02 | The HTTP server's `SG810` `log.exception` writes the traceback, values included, to the operator's log | open (expected: ruled out — operator logs are trusted · docs: docs/guide/security.md) | Task 5 |
+| S5.1 | LLM02 | The SQLite store is created `0644` (readable by every local user); it holds statistics and low-cardinality values | fixed | test tests/unit/store/test_sqlite_mode.py::test_fresh_store_file_is_0600 |
+| S5.2 | LLM02 | A `SG804` (unexpected failure) message carries an email, a token and quoted values in `raw` mode (masked/none were already clean) | fixed | test tests/unit/agent/test_dispatch.py::test_sg804_never_carries_url_email_or_token |
+| S5.3 | LLM02 | Export files (`store/export.py`) are created with the process umask | ruled out | exports are meant to be shared or committed; the user restricts the directory · docs: docs/guide/security.md |
+| S5.4 | LLM02 | The HTTP server's `SG810` `log.exception` writes the traceback, values included, to the operator's log | ruled out | operator logs are trusted and protected like the store · docs: docs/guide/security.md |
 | S6.1 | LLM04 | GitHub Actions pinned by tag (`actions/checkout@v4`, `pypa/gh-action-pypi-publish@release/v1`), not by commit SHA | fixed | test tests/conformance/test_workflow_pins.py::test_every_workflow_action_is_pinned_to_a_commit_sha |
 | S6.2 | LLM04 | No dependency audit (`pip-audit`) in CI | fixed | test tests/conformance/test_workflow_pins.py::test_ci_audits_the_dev_environment |
 | S6.3 | LLM04 | SHA pins go stale without an updater (no Dependabot config) | fixed | test tests/conformance/test_workflow_pins.py::test_dependabot_keeps_the_action_pins_current |

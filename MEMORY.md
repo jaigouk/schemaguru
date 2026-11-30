@@ -192,3 +192,11 @@ How to apply: every `uses:` is a full lowercase 40-hex commit SHA plus a trailin
 comment (resolve annotated tags to the commit, `^{}`); `docker://` refs are digest-pinned; `./`
 local actions are exempt. Dependabot updates them. Enforced by
 `tests/conformance/test_workflow_pins.py`.
+
+## 2026-11-30 - Store files are private; SG804 is never raw
+Why: the SQLite store was created 0644 (statistics and low-cardinality values readable by every
+local user), and a raw-mode SG804 echoed emails, tokens and values from exception text.
+How to apply: every SQLite store file goes through `SQLiteStore._create_private` (`O_EXCL`,
+`0600`; a dangling symlink's target too) before `sqlite3.connect`. Never chmod an existing user
+file and never call `os.umask`: report `SG707`. SG804 text goes through
+`error_text(..., allow_raw=False)`; raw value mode never applies to unexpected exception text.
