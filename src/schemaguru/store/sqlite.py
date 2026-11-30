@@ -81,6 +81,26 @@ def _like(token: str) -> str:
     return "%" + token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
+def _create_private(path: str) -> bool:
+    """Create ``path`` empty with mode ``0600`` (SQLite gives its WAL/SHM/journal files the
+    same mode); False if it already exists. ``O_EXCL`` never truncates a store nor follows a
+    symlink; the umask can only remove bits, so no ``os.umask`` call (process-global).
+
+    A dangling symlink would make ``O_EXCL`` fail and ``sqlite3.connect`` create its target
+    with the umask mode, so the target is created here instead, ``0600`` likewise."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    try:
+        os.close(os.open(path, flags, 0o600))
+    except FileExistsError:
+        if not os.path.islink(path) or os.path.exists(path):
+            return False
+        try:  # dangling: the library creates the target
+            os.close(os.open(os.path.realpath(path), flags, 0o600))
+        except OSError:  # raced into existence, or no parent: SQLite reports as before
+            return False
+    return True
+
+
 class SQLiteStore:
     """One SQLite file, WAL mode, one connection guarded by a re-entrant lock.
 
@@ -90,18 +110,23 @@ class SQLiteStore:
     """
 
     def __init__(self, path: str | os.PathLike[str], *, readonly: bool = False) -> None:
-        self.path = os.fspath(path)
+        self.path = os.path.expanduser(os.fspath(path))  # one string for mkdir, create, connect
         self.readonly = readonly
         self.diagnostics = DiagnosticBag()
         self._lock = threading.RLock()
         self._depth = 0
+        on_disk = self.path not in (":memory:", "")
+        created = False
         if readonly:
             uri = Path(self.path).resolve().as_uri() + "?mode=ro"
             self._conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
         else:
-            if self.path != ":memory:":
-                Path(self.path).expanduser().parent.mkdir(parents=True, exist_ok=True)
+            if on_disk:
+                Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+                created = _create_private(self.path)
             self._conn = sqlite3.connect(self.path, check_same_thread=False)
+        if on_disk and not created:
+            self._check_mode()
         self._conn.isolation_level = None  # explicit BEGIN/COMMIT only
         try:
             self._conn.execute("PRAGMA busy_timeout=30000")
@@ -244,6 +269,20 @@ class SQLiteStore:
         msg += "; install a SQLite build with FTS5 for ranked search"
         self.diagnostics.add(Diagnostic("SG701", Severity.WARNING, msg, location=self.path))
         log.warning("SG701 %s", msg)
+
+    def _check_mode(self) -> None:
+        """A store file someone else created and others can read is reported (``SG707``),
+        never chmod-ed. Windows reports every file as ``0o666``: not checked there."""
+        if os.name == "nt":
+            return
+        try:
+            others = os.stat(self.path).st_mode & 0o044
+        except OSError:
+            return
+        if others:
+            msg = f"{CODES['SG707']} (chmod 600 it to keep its statistics and values private)"
+            self.diagnostics.add(Diagnostic("SG707", Severity.WARNING, msg, location=self.path))
+            log.warning("SG707 %s: %s", self.path, msg)
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
