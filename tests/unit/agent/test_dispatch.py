@@ -669,3 +669,28 @@ def test_sg803_in_raw_mode_still_echoes_the_quoted_value(planted: Callable[..., 
     """Negative control: only SG804 is forced off raw; a refused name echoes as before."""
     out = call(planted("raw"), "describe_table", {"table": "wholesale_xq_secret"})
     assert out["error"]["code"] == "SG803" and "wholesale_xq_secret" in out["error"]["message"]
+
+
+# each case with the substring that must not leave; the value cases leak under allow_raw=True,
+# the credential cases are caught by the credential scrub in every mode
+S804_MORE = [
+    ("boom for ALICE.SMITH@EXAMPLE.COM", "ALICE.SMITH"),
+    ("boom for b'alice@example.com'", "alice@"),
+    ("boom Key (email)=(alice@example.com) already exists", "alice@"),
+    (
+        "boom Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.c2lnbmF0dXJl",
+        "eyJhbGciOi",
+    ),
+    ("boom api_key=placeholder-not-a-real-key-0000", "placeholder-not"),
+]
+
+
+@pytest.mark.parametrize("mode", ["raw", "masked", "none"])
+@pytest.mark.parametrize(("message", "secret"), S804_MORE)
+def test_sg804_hides_case_bytes_detail_and_header_secrets(
+    planted: Callable[..., Guru], monkeypatch: Any, mode: str, message: str, secret: str
+) -> None:
+    out = _sg804(planted, monkeypatch, mode, RuntimeError(message))
+    text = json.dumps(out)
+    assert out["error"]["code"] == "SG804" and secret not in text, text
+    assert out["error"]["message"].startswith("boom")  # masked, not dropped (negative control)
