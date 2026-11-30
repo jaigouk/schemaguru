@@ -233,13 +233,15 @@ def qname(ref: ObjectRef) -> str:
 
 
 def quote(v: object) -> str:
+    """A value as SQL text; a warehouse value is untrusted, so its controls are escaped and it
+    stays one quoted item on its line (S2.4)."""
     if v is None:
         return "NULL"
     if isinstance(v, bool):
         return "TRUE" if v else "FALSE"
     if isinstance(v, (int, float)):
         return str(v)
-    return "'" + str(v).replace("'", "''") + "'"
+    return "'" + escape_controls(str(v)).replace("'", "''") + "'"
 
 
 def capped(items: Sequence[str], cap: int, sep: str = ",") -> str:
@@ -863,7 +865,8 @@ class _Analyser:
                 newest_text, newest_key = "", "hidden"
             else:
                 shown = self.shown(col, mv)
-                plain = str(mv) if shown == quote(mv) else shown  # a timestamp needs no quotes
+                # a timestamp needs no quotes; its controls stay escaped as quote() escapes them
+                plain = escape_controls(str(mv)) if shown == quote(mv) else shown
                 newest_text, newest_key = f": {plain}", plain
             age_text = (
                 f", age {sig4(float(age) / 86400)} days" if isinstance(age, (int, float)) else ""
